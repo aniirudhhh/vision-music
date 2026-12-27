@@ -62,6 +62,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Process-scoped playback engine that survives Activity recreation, backgrounding,
@@ -414,6 +415,14 @@ object MusicPlayerEngine {
             persistPrefs()
         }
 
+    private var autoMixEchoOutState by mutableStateOf(true)
+    var autoMixEchoOut: Boolean
+        get() = autoMixEchoOutState
+        set(value) {
+            autoMixEchoOutState = value
+            persistPrefs()
+        }
+
     private var keepScreenOnVideoState by mutableStateOf(true)
     var keepScreenOnVideo: Boolean
         get() = keepScreenOnVideoState
@@ -430,6 +439,7 @@ object MusicPlayerEngine {
         autoMixTrimSilenceState = true
         autoMixSkipAlbumsState = true
         autoMixShowIndicatorState = true
+        autoMixEchoOutState = true
         startMixMonitorIfNeeded()
         persistPrefs()
     }
@@ -462,6 +472,7 @@ object MusicPlayerEngine {
                 autoMixTrimSilence = autoMixTrimSilenceState,
                 autoMixSkipAlbums = autoMixSkipAlbumsState,
                 autoMixShowIndicator = autoMixShowIndicatorState,
+                autoMixEchoOut = autoMixEchoOutState,
                 keepScreenOnVideo = keepScreenOnVideoState,
             ),
         )
@@ -477,9 +488,23 @@ object MusicPlayerEngine {
         val durationMs = minutes * 60_000L
         sleepTimerEndMs = System.currentTimeMillis() + durationMs
         sleepTimerJob = scope.launch {
-            delay(durationMs)
+            delay((durationMs - 4_000L).coerceAtLeast(0L))
+            // Smooth 4s sleep fade-out instead of hard-pausing mid-note
+            val active = player
+            if (active != null && active.isPlaying) {
+                val fadeStart = System.currentTimeMillis()
+                while (true) {
+                    val t = ((System.currentTimeMillis() - fadeStart) / 4_000f).coerceIn(0f, 1f)
+                    active.volume = cos(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                    if (t >= 1f || !active.isPlaying) break
+                    delay(20L)
+                }
+                active.pause()
+                active.volume = 1f
+            } else {
+                active?.pause()
+            }
             sleepTimerEndMs = 0L
-            player?.pause()
             persistSession()
         }
     }
@@ -822,6 +847,7 @@ object MusicPlayerEngine {
         autoMixTrimSilenceState = savedPrefs.autoMixTrimSilence
         autoMixSkipAlbumsState = savedPrefs.autoMixSkipAlbums
         autoMixShowIndicatorState = savedPrefs.autoMixShowIndicator
+        autoMixEchoOutState = savedPrefs.autoMixEchoOut
         keepScreenOnVideoState = savedPrefs.keepScreenOnVideo
 
         val savedLikes = MusicLibraryStore.loadLiked()
@@ -1310,17 +1336,26 @@ object MusicPlayerEngine {
 
                 val durationMsFloat = plan.durationMs.coerceAtLeast(1_500L).toFloat()
                 val startTime = System.currentTimeMillis()
+                var handoffDone = false
+                val echoBeatSec = if (plan.targetBpm >= 65f) {
+                    ((60f / plan.targetBpm) * 0.75f).coerceIn(0.24f, 0.58f)
+                } else 0.36f
+                var echoArmed = false
+
                 while (true) {
                     val t = ((System.currentTimeMillis() - startTime) / durationMsFloat).coerceIn(0f, 1f)
                     val outEnded = outDeck.playbackState == Player.STATE_ENDED
 
-                    // Richer overlap curve (~0.78 / 0.78 at midpoint) so both tracks are unmistakably heard together
-                    val outVol = if (outEnded) 0f else cos(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
-                    val inVol = sin(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
-                    outDeck.volume = outVol
-                    inDeck.volume = inVol
+                    // Rich overlap curve (~0.78 / 0.78 raw at midpoint) + BitChord headroom trim:
+                    // 1 / sqrt(outGain + inGain) keeps loud overlapping masters from hard-clipping!
+                    val rawOut = if (outEnded) 0f else cos(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
+                    val rawIn = sin(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
+                    val sum = (rawOut + rawIn).coerceAtLeast(1f)
+                    val headroom = (1.0 / sqrt(sum.toDouble())).toFloat()
+                    outDeck.volume = rawOut * headroom
+                    inDeck.volume = rawIn * headroom
 
-                    // Gentle tempo ramp pulling both tracks toward the target BPM then back to 1.0×
+                    // Gentle tempo ramp pulling both tracks toward target BPM then back to user speed
                     if (plan.style == MixStyle.BEAT_MATCH_MIX) {
                         if (!outEnded) {
                             val outSpd = playbackSpeedState * (plan.outStartSpeed + (plan.outEndSpeed - plan.outStartSpeed) * t)
@@ -1330,30 +1365,87 @@ object MusicPlayerEngine {
                         inDeck.setPlaybackSpeed(inSpd.coerceIn(0.5f, 2.0f))
                     }
 
-                    // Click-free DJ bass-swap scaled by user intensity (centered smoothly at 0.36..0.64)
+                    // Bass-swap + warm low-pass sweep + optional tempo-synced Echo Out decay
                     if (plan.useBassSwap) {
                         val swap = ((t - 0.36f) / 0.28f).coerceIn(0f, 1f)
                         val smoothSwap = swap * swap * (3f - 2f * swap)
+                        val outLpHz = if (autoMixEchoOutState) {
+                            20_000f - (18_700f * smoothSwap)
+                        } else 20_000f
                         outDsp.setFilterTargets(
                             highPassHz = 20f + maxHpDelta * smoothSwap,
                             bassGainDb = maxBassCutDb * smoothSwap,
+                            lowPassHz = outLpHz,
                         )
                         inDsp.setFilterTargets(
                             highPassHz = 20f + maxHpDelta * (1f - smoothSwap),
                             bassGainDb = maxBassCutDb * (1f - smoothSwap),
+                            lowPassHz = 20_000f,
                         )
+                    }
+                    if (autoMixEchoOutState && !outEnded && t >= 0.48f) {
+                        if (!echoArmed) {
+                            echoArmed = true
+                            outDsp.setEchoOut(delaySeconds = echoBeatSec, send = 0.36f)
+                        } else if (t >= 0.78f) {
+                            val fadeOutEcho = ((1f - t) / 0.22f).coerceIn(0f, 1f)
+                            outDsp.setEchoOut(delaySeconds = echoBeatSec, send = 0.36f * fadeOutEcho)
+                        }
+                    }
+
+                    // Midpoint (50%) role swap: MediaSession, artwork & title flip right as incoming takes over!
+                    if (!handoffDone && t >= 0.50f) {
+                        handoffDone = true
+                        flushPreviousWatchtime()
+                        outDeck.removeListener(listener)
+                        activeDeckIndex = 1 - activeDeckIndex
+                        player = inDeck
+                        inDeck.addListener(listener)
+
+                        currentIndex = nextIdx
+                        currentSong = nextSong
+                        currentStreamUrl = nextStream.url
+                        prefetchedNextSongId = null
+                        prefetchedNextStream = null
+                        stagedSongId = null
+                        suppressAutoMixAfterSeek = false
+                        recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
+                        MusicLibraryStore.saveHistory(recentHistory)
+                        audioQualityLabel = if (nextStream.bitrateKbps > 0) {
+                            "${nextStream.sourceName} · ${nextStream.bitrateKbps} KBPS"
+                        } else nextStream.sourceName
+                        positionMs = inDeck.currentPosition.coerceAtLeast(0L)
+                        durationMs = inDeck.duration.takeIf { it > 0L }
+                            ?: (nextStream.durationSec * 1000L).coerceAtLeast(nextSong.durationSec * 1000L)
+                        isLoading = false
+                        isPlaying = inDeck.isPlaying
+                        onActiveDeckSwapped?.invoke(inDeck)
+                        persistSession()
                     }
 
                     if (t >= 1f) break
                     delay(16L)
                 }
 
-                // Atomic deck handoff
-                flushPreviousWatchtime()
-                outDeck.removeListener(listener)
-                activeDeckIndex = 1 - activeDeckIndex
-                player = inDeck
-                inDeck.addListener(listener)
+                // Finalize deck cleanup cleanly
+                if (!handoffDone) {
+                    flushPreviousWatchtime()
+                    outDeck.removeListener(listener)
+                    activeDeckIndex = 1 - activeDeckIndex
+                    player = inDeck
+                    inDeck.addListener(listener)
+                    currentIndex = nextIdx
+                    currentSong = nextSong
+                    currentStreamUrl = nextStream.url
+                    prefetchedNextSongId = null
+                    prefetchedNextStream = null
+                    stagedSongId = null
+                    suppressAutoMixAfterSeek = false
+                    recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
+                    MusicLibraryStore.saveHistory(recentHistory)
+                    onActiveDeckSwapped?.invoke(inDeck)
+                    persistSession()
+                }
                 inDeck.volume = 1f
                 inDeck.setPlaybackSpeed(playbackSpeedState)
                 inDsp.resetFlat()
@@ -1365,24 +1457,8 @@ object MusicPlayerEngine {
                 outDeck.setPlaybackSpeed(1f)
                 outDsp.resetFlat()
 
-                currentIndex = nextIdx
-                currentSong = nextSong
-                currentStreamUrl = nextStream.url
-                prefetchedNextSongId = null
-                prefetchedNextStream = null
-                stagedSongId = null
-                suppressAutoMixAfterSeek = false
-                recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
-                MusicLibraryStore.saveHistory(recentHistory)
-                audioQualityLabel = if (nextStream.bitrateKbps > 0) {
-                    "${nextStream.sourceName} · ${nextStream.bitrateKbps} KBPS"
-                } else nextStream.sourceName
-                positionMs = inDeck.currentPosition.coerceAtLeast(0L)
-                durationMs = inDeck.duration.takeIf { it > 0L } ?: (nextStream.durationSec * 1000L).coerceAtLeast(nextSong.durationSec * 1000L)
                 isLoading = false
                 isPlaying = inDeck.isPlaying
-                onActiveDeckSwapped?.invoke(inDeck)
-                persistSession()
                 prefetchNextTrack()
                 startMixMonitorIfNeeded()
 

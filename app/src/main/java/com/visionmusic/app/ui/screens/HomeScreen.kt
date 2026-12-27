@@ -57,13 +57,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.toBitmap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.visionmusic.app.data.MoodTile
 import com.visionmusic.app.data.MusicChip
 import com.visionmusic.app.data.MusicShelf
@@ -369,22 +378,43 @@ fun HomeScreen(
                     shelves.forEachIndexed { idx, shelf ->
                         item(key = "${shelf.key}_$idx") {
                             when (shelf.layout) {
-                                ShelfLayout.SPEED_DIAL -> SpeedDialShelf(
-                                    shelf = shelf,
-                                    currentSong = currentSong,
-                                    isPlaying = isPlaying,
-                                    onItemClick = { onItemClick(it, shelf.title) },
-                                    onItemMenu = { onItemMenu(it, shelf.title) },
-                                    onRandomSong = {
-                                        val pool = shelves.flatMap { it.items }
-                                            .filter { it.kind == ShelfItemKind.SONG }
-                                            .distinctBy { it.id }
-                                        val candidates = pool.filterNot { it.id == currentSong?.id }.ifEmpty { pool }
-                                        candidates.randomOrNull()?.let { picked ->
-                                            onItemClick(picked, shelf.title)
-                                        }
-                                    },
-                                )
+                                ShelfLayout.SPEED_DIAL -> {
+                                    val appContext = LocalContext.current.applicationContext
+                                    SpeedDialShelf(
+                                        shelf = shelf,
+                                        currentSong = currentSong,
+                                        isPlaying = isPlaying,
+                                        onItemClick = { onItemClick(it, shelf.title) },
+                                        onItemMenu = { onItemMenu(it, shelf.title) },
+                                        onRandomSong = {
+                                            try {
+                                                val pool = shelves.flatMap { it.items }
+                                                    .filter { it.kind == ShelfItemKind.SONG }
+                                                    .distinctBy { it.id }
+                                                val candidates = pool.filterNot { it.id == currentSong?.id }.ifEmpty { pool }
+                                                val picked = candidates.randomOrNull() ?: return@SpeedDialShelf null
+                                                onItemClick(picked, shelf.title)
+                                                val cover = withContext(Dispatchers.IO) {
+                                                    val req = ImageRequest.Builder(appContext)
+                                                        .data(picked.artworkUrl)
+                                                        .size(400, 400)
+                                                        .allowHardware(false)
+                                                        .build()
+                                                    SingletonImageLoader.get(appContext)
+                                                        .execute(req)
+                                                        .image
+                                                        ?.toBitmap()
+                                                        ?.asImageBitmap()
+                                                }
+                                                if (cover != null) RandomPick(picked.title, cover) else null
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                        },
+                                    )
+                                }
 
                                 ShelfLayout.TRACK_LIST -> TrackColumnsShelf(
                                     shelf = shelf,
@@ -499,7 +529,7 @@ private fun SpeedDialShelf(
     isPlaying: Boolean,
     onItemClick: (MusicShelfItem) -> Unit,
     onItemMenu: (MusicShelfItem) -> Unit,
-    onRandomSong: () -> Unit = {},
+    onRandomSong: suspend () -> RandomPick? = { null },
 ) {
     val palette = MaterialTheme.visionPalette
     val view = LocalView.current
@@ -537,52 +567,11 @@ private fun SpeedDialShelf(
                     ) {
                         rowItems.forEach { item ->
                             if (item == null) {
-                                // Dice button: bottom-right corner of Speed Dial page 0
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(VisionRadius.card))
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    palette.surfaceElevated,
-                                                    palette.surfaceCard,
-                                                ),
-                                            ),
-                                        )
-                                        .border(
-                                            0.75.dp,
-                                            palette.borderDefault,
-                                            RoundedCornerShape(VisionRadius.card),
-                                        )
-                                        .clickable {
-                                            runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
-                                            onRandomSong()
-                                        },
-                                ) {
-                                    Icon(
-                                        imageVector = MusicIcons.Dice,
-                                        contentDescription = "Play random song",
-                                        tint = palette.accent,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .align(Alignment.Center)
-                                            .padding(bottom = 4.dp),
-                                    )
-                                    Text(
-                                        text = "Random",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                                    )
-                                }
+                                // Black vinyl "Surprise me" tile with the V + equalizer logo
+                                VinylRandomTile(
+                                    onTap = onRandomSong,
+                                    modifier = Modifier.weight(1f),
+                                )
                             } else {
                                 val isCurrent = currentSong?.id == item.id
                                 Box(

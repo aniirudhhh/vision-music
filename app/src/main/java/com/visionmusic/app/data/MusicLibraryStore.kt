@@ -39,6 +39,7 @@ data class PlaybackPrefs(
     val autoMixTrimSilence: Boolean = true,
     val autoMixSkipAlbums: Boolean = true,
     val autoMixShowIndicator: Boolean = true,
+    val autoMixEchoOut: Boolean = true,
     val keepScreenOnVideo: Boolean = true,
 )
 
@@ -76,6 +77,7 @@ object MusicLibraryStore {
     private const val KEY_AUTOMIX_TRIM = "pref_automix_trim_silence"
     private const val KEY_AUTOMIX_SKIP_ALBUMS = "pref_automix_skip_albums"
     private const val KEY_AUTOMIX_INDICATOR = "pref_automix_show_indicator"
+    private const val KEY_AUTOMIX_ECHO = "pref_automix_echo_out"
     private const val KEY_KEEP_SCREEN_ON_VIDEO = "pref_keep_screen_on_video"
     private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
     private const val KEY_UNAVAILABLE_VIDEOS = "unavailable_video_ids_v1"
@@ -156,6 +158,7 @@ object MusicLibraryStore {
             .putBoolean(KEY_AUTOMIX_TRIM, values.autoMixTrimSilence)
             .putBoolean(KEY_AUTOMIX_SKIP_ALBUMS, values.autoMixSkipAlbums)
             .putBoolean(KEY_AUTOMIX_INDICATOR, values.autoMixShowIndicator)
+            .putBoolean(KEY_AUTOMIX_ECHO, values.autoMixEchoOut)
             .putBoolean(KEY_KEEP_SCREEN_ON_VIDEO, values.keepScreenOnVideo)
             .apply()
     }
@@ -188,6 +191,7 @@ object MusicLibraryStore {
             autoMixTrimSilence = sp.getBoolean(KEY_AUTOMIX_TRIM, true),
             autoMixSkipAlbums = sp.getBoolean(KEY_AUTOMIX_SKIP_ALBUMS, true),
             autoMixShowIndicator = sp.getBoolean(KEY_AUTOMIX_INDICATOR, true),
+            autoMixEchoOut = sp.getBoolean(KEY_AUTOMIX_ECHO, true),
             keepScreenOnVideo = sp.getBoolean(KEY_KEEP_SCREEN_ON_VIDEO, true),
         )
     }

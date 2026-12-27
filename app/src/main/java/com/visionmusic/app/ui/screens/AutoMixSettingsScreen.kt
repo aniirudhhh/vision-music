@@ -220,6 +220,14 @@ fun AutoMixSettingsScreen(
                     enabled = controlsEnabled,
                     onCheckedChange = { host.autoMixShowIndicator = it },
                 )
+                HorizontalDivider(color = palette.borderSubtle)
+                MixToggleRow(
+                    title = "Echo out tail",
+                    subtitle = "Warm tempo-synced echo decay on outgoing track",
+                    checked = host.autoMixEchoOut,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { host.autoMixEchoOut = it },
+                )
             }
 
             // Reset button

@@ -6,7 +6,6 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronLeft
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Coffee
-import com.composables.icons.lucide.Dices
 import com.composables.icons.lucide.Disc3
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.EllipsisVertical
@@ -63,7 +62,6 @@ object MusicIcons {
     val ChevronDown: ImageVector get() = Lucide.ChevronDown
     val ChevronRight: ImageVector get() = Lucide.ChevronRight
     val Radio: ImageVector get() = Lucide.Radio
-    val Dice: ImageVector get() = Lucide.Dices
     val Disc: ImageVector get() = Lucide.Disc3
     val Music: ImageVector get() = Lucide.Music
     val Refresh: ImageVector get() = Lucide.RefreshCw

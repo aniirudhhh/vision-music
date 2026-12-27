@@ -148,6 +148,10 @@ class MusicPlayerHost(
         get() = MusicPlayerEngine.autoMixShowIndicator
         set(value) { MusicPlayerEngine.autoMixShowIndicator = value }
 
+    var autoMixEchoOut: Boolean
+        get() = MusicPlayerEngine.autoMixEchoOut
+        set(value) { MusicPlayerEngine.autoMixEchoOut = value }
+
     var keepScreenOnVideo: Boolean
         get() = MusicPlayerEngine.keepScreenOnVideo
         set(value) { MusicPlayerEngine.keepScreenOnVideo = value }
