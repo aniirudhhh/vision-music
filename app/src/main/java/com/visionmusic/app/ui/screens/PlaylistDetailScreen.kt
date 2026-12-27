@@ -114,13 +114,14 @@ fun PlaylistDetailScreen(
     onLoadMore: (() -> Unit)? = null,
     defaultReversed: Boolean = false,
     showSortToggle: Boolean = false,
+    playlistKey: String = title,
     onEditPlaylist: (() -> Unit)? = null,
     onDeletePlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = MaterialTheme.visionPalette
     var showManageSheet by remember { mutableStateOf(false) }
-    var reversedOrder by remember(title, defaultReversed) { mutableStateOf(defaultReversed) }
+    var reversedOrder by remember(playlistKey, defaultReversed) { mutableStateOf(defaultReversed) }
     val shownTracks = remember(tracks, reversedOrder) {
         if (reversedOrder) tracks.asReversed() else tracks
     }

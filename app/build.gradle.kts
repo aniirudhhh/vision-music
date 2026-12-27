@@ -14,8 +14,8 @@ android {
         applicationId = "com.visionmusic.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+        versionCode = 2
+        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.1.1"
     }
 
     val keystorePath = System.getenv("RELEASE_KEYSTORE_PATH")

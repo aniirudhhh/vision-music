@@ -920,7 +920,12 @@ private fun VisionMusicRoot(
                                     }
                                 },
                                 onRetry = { openDetail(route) },
-                                defaultReversed = route.kind == ShelfItemKind.PLAYLIST,
+                                playlistKey = route.browseId ?: route.id,
+                                // Only reverse user-owned saved playlists (YouTube stores them oldest-first),
+                                // NOT curated/chart playlists from Home or Search.
+                                defaultReversed = ytSavedPlaylists.any {
+                                    (it.browseId ?: it.id) == (route.browseId ?: route.id)
+                                },
                                 showSortToggle = route.kind == ShelfItemKind.PLAYLIST,
                             )
                         }
@@ -961,6 +966,7 @@ private fun VisionMusicRoot(
                             emptySubtitle = "Open any song's menu and choose Add to playlist.",
                             showRetry = false,
                             showSortToggle = true,
+                            playlistKey = livePl.id,
                             onEditPlaylist = {
                                 renamePlaylistText = livePl.name
                                 renameTargetPlaylist = livePl
@@ -1021,6 +1027,7 @@ private fun VisionMusicRoot(
                             loadingMore = ytLikedLoadingMore,
                             onLoadMore = if (ytConnected && ytLikedContinuation != null) ::loadMoreYtLiked else null,
                             showSortToggle = true,
+                            playlistKey = "liked_songs",
                         )
                     }
 

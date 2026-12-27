@@ -1,6 +1,10 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 -keep class com.visionmusic.app.data.** { *; }
 -keep,includedescriptorclasses class com.visionmusic.app.**$$serializer { *; }
+-keepclassmembers enum com.visionmusic.app.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 -keep public class com.visionmusic.app.MainActivity { *; }
 -keep public class com.visionmusic.app.VisionMusicApp { *; }
 -keep public class com.visionmusic.app.player.MusicPlaybackService { *; }

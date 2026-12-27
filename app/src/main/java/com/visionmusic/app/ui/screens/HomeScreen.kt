@@ -693,7 +693,7 @@ private fun TrackColumnsShelf(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(42.dp)
                                         .clip(CircleShape)
                                         .clickable { onItemMenu(item) },
                                     contentAlignment = Alignment.Center,
@@ -702,7 +702,7 @@ private fun TrackColumnsShelf(
                                         imageVector = MusicIcons.MoreVertical,
                                         contentDescription = "More options",
                                         tint = palette.textMuted,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }

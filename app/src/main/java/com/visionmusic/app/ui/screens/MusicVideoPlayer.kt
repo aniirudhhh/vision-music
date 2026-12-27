@@ -192,6 +192,7 @@ fun MusicVideoSurface(
 
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.w("VisionVideo", "Video playback error on $currentVideoId: ${error.errorCodeName} - ${error.message}")
+                AudioStreamExtractor.markVideoUnavailable(currentVideoId)
                 currentOnLoading(false)
                 currentOnUnavailable()
             }

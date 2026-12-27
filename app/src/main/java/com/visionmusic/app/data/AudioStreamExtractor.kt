@@ -96,6 +96,26 @@ object AudioStreamExtractor {
         videoCache.clear()
         videoAvailability.clear()
         resolvedVideoIds.clear()
+        MusicLibraryStore.saveUnavailableVideoIds(emptySet())
+    }
+
+    /** Loads persisted video-unavailable IDs so songs without video never reconnect on reopen/restart. */
+    fun restoreUnavailableVideos() {
+        MusicLibraryStore.loadUnavailableVideoIds().forEach { id ->
+            videoAvailability[id] = false
+        }
+    }
+
+    /** Explicitly marks [songId] as having no playable official music video (cached + persisted). */
+    fun markVideoUnavailable(songId: String) {
+        if (songId.isBlank()) return
+        videoAvailability[songId] = false
+        resolvedVideoIds.remove(songId)
+        videoCache.keys.filter { it.startsWith("mv_${songId}_") || it.startsWith("${songId}_") }.forEach {
+            videoCache.remove(it)
+        }
+        val known = videoAvailability.entries.filter { !it.value }.map { it.key }.toSet()
+        MusicLibraryStore.saveUnavailableVideoIds(known)
     }
 
     /** Returns cached real music video availability (`null` if not checked yet). */
@@ -155,6 +175,7 @@ object AudioStreamExtractor {
         }
 
         videoAvailability[songId] = false
+        markVideoUnavailable(songId)
         null
     }
 

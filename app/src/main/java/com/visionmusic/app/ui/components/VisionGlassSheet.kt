@@ -62,9 +62,9 @@ fun VisionGlassSheet(
             .then(
                 if (hazeState != null) {
                     Modifier.hazeEffect(state = hazeState) {
-                        blurRadius = 30.dp
+                        blurRadius = 16.dp
                         backgroundColor = SheetBaseColor
-                        tints = listOf(HazeTint(SheetBaseColor.copy(alpha = 0.72f)))
+                        tints = listOf(HazeTint(SheetBaseColor.copy(alpha = 0.80f)))
                         noiseFactor = 0f
                     }
                 } else {

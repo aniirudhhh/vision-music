@@ -13,5 +13,6 @@ class VisionMusicApp : Application() {
         YouTubeMusicCookieStore.init(this)
         PlaybackSessionStore.init(this)
         MusicLibraryStore.init(this)
+        AudioStreamExtractor.restoreUnavailableVideos()
     }
 }

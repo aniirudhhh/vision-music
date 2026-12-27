@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,22 +161,24 @@ fun NowPlayingScreen(
     if (activePane != 0) lastPanelPane = activePane
 
     // Audio / Video preference persisted globally across tracks, closes & app restarts.
-    // On tracks without an official video, temporarily shows artwork without resetting preference.
+    // Initialize synchronously from persistent cache so video-less songs never flicker or reconnect on reopen.
     val wantVideoMode = host.preferVideoMode
-    var videoLoading by remember { mutableStateOf(false) }
-    var videoAvailable by remember { mutableStateOf<Boolean?>(null) }
-    var videoUnavailableMsg by remember { mutableStateOf<String?>(null) }
-    var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
+    var videoLoading by remember(song.id) { mutableStateOf(false) }
+    var videoAvailable by remember(song.id) {
+        mutableStateOf(com.visionmusic.app.data.AudioStreamExtractor.peekVideoAvailable(song.id))
+    }
+    var videoUnavailableMsg by remember(song.id) { mutableStateOf<String?>(null) }
+    var videoAspect by remember(song.id) { mutableFloatStateOf(16f / 9f) }
 
     LaunchedEffect(song.id, host.videoQualityMaxHeight, wantVideoMode) {
-        videoUnavailableMsg = null
-        videoLoading = false
-        videoAspect = 16f / 9f
         val cached = com.visionmusic.app.data.AudioStreamExtractor.peekVideoAvailable(song.id)
-        videoAvailable = cached
+        if (cached != null) {
+            videoAvailable = cached
+            return@LaunchedEffect
+        }
         // When Video mode is active, MusicVideoSurface itself resolves & reports availability
         // (avoiding duplicate concurrent network requests on every track transition).
-        if (!wantVideoMode && cached == null) {
+        if (!wantVideoMode) {
             kotlinx.coroutines.delay(350L)
             val available = com.visionmusic.app.data.AudioStreamExtractor.checkVideoAvailable(
                 songId = song.id,
@@ -199,6 +202,14 @@ fun NowPlayingScreen(
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFrac by remember { mutableFloatStateOf(0f) }
+    var optimisticSeekMs by remember(song.id) { mutableStateOf<Long?>(null) }
+    var optimisticSeekAtMs by remember(song.id) { mutableStateOf(0L) }
+    LaunchedEffect(host.positionMs, optimisticSeekMs) {
+        val target = optimisticSeekMs ?: return@LaunchedEffect
+        if (abs(host.positionMs - target) < 1_500L || System.currentTimeMillis() - optimisticSeekAtMs > 1_400L) {
+            optimisticSeekMs = null
+        }
+    }
 
     // Continuous shared-element panel progress: 0f = full artwork, 1f = compact header + Lyrics/Queue
     val panelProgress = remember { Animatable(0f) }
@@ -316,8 +327,9 @@ fun NowPlayingScreen(
     }
 
     val duration = host.durationMs.coerceAtLeast(1L)
-    val currentFrac = if (isScrubbing) scrubFrac else (host.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    val displayPosMs = if (isScrubbing) (scrubFrac * duration).toLong() else host.positionMs
+    val effectivePosMs = optimisticSeekMs ?: host.positionMs
+    val currentFrac = if (isScrubbing) scrubFrac else (effectivePosMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val displayPosMs = if (isScrubbing) (scrubFrac * duration).toLong() else effectivePosMs
     val remainingMs = (duration - displayPosMs).coerceAtLeast(0L)
     val liked = host.isLiked(song.id)
 
@@ -425,6 +437,7 @@ fun NowPlayingScreen(
                         onLoadingChanged = { videoLoading = it },
                         onAspectChanged = { videoAspect = it },
                         onUnavailable = {
+                            com.visionmusic.app.data.AudioStreamExtractor.markVideoUnavailable(song.id)
                             videoAvailable = false
                             videoLoading = false
                             videoUnavailableMsg = "No video available"
@@ -1007,8 +1020,11 @@ fun NowPlayingScreen(
                         isScrubbing = true
                         scrubFrac = it
                     },
-                    onValueChangeFinished = {
-                        host.seekTo((scrubFrac * duration).toLong())
+                    onValueChangeFinished = { frac ->
+                        val targetMs = (frac * duration).toLong()
+                        optimisticSeekMs = targetMs
+                        optimisticSeekAtMs = System.currentTimeMillis()
+                        host.seekTo(targetMs)
                         isScrubbing = false
                     },
                 )
@@ -1894,10 +1910,13 @@ private fun ThinScrubber(
     value: Float,
     loading: Boolean,
     onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit,
+    onValueChangeFinished: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     var dragging by remember { mutableStateOf(false) }
+    var lastDragFrac by remember { mutableFloatStateOf(value) }
     val trackHeight by animateDpAsState(
         targetValue = if (dragging) 12.dp else 7.dp,
         animationSpec = spring(
@@ -1921,31 +1940,36 @@ private fun ThinScrubber(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(30.dp)
+            .height(34.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onValueChange(frac)
-                    onValueChangeFinished()
+                    lastDragFrac = frac
+                    currentOnValueChange(frac)
+                    currentOnValueChangeFinished(frac)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        onValueChange((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        lastDragFrac = frac
+                        currentOnValueChange(frac)
                     },
                     onDragEnd = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnValueChangeFinished(lastDragFrac)
                     },
                     onDragCancel = {
                         dragging = false
-                        onValueChangeFinished()
+                        currentOnValueChangeFinished(lastDragFrac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        onValueChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                        val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        lastDragFrac = frac
+                        currentOnValueChange(frac)
                     },
                 )
             },

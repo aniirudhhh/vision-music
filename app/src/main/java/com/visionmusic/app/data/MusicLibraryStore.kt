@@ -78,8 +78,10 @@ object MusicLibraryStore {
     private const val KEY_AUTOMIX_INDICATOR = "pref_automix_show_indicator"
     private const val KEY_KEEP_SCREEN_ON_VIDEO = "pref_keep_screen_on_video"
     private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
+    private const val KEY_UNAVAILABLE_VIDEOS = "unavailable_video_ids_v1"
     private const val MAX_HISTORY = 40
     private const val MAX_RECENT_SEARCHES = 10
+    private const val MAX_UNAVAILABLE_VIDEOS = 250
 
     private val json = Json { ignoreUnknownKeys = true }
     private var prefs: SharedPreferences? = null
@@ -200,5 +202,17 @@ object MusicLibraryStore {
     fun loadRecentSearches(): List<String> {
         val raw = prefs?.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun saveUnavailableVideoIds(ids: Set<String>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_UNAVAILABLE_VIDEOS, json.encodeToString(ids.toList().takeLast(MAX_UNAVAILABLE_VIDEOS))).apply()
+        }
+    }
+
+    fun loadUnavailableVideoIds(): Set<String> {
+        val raw = prefs?.getString(KEY_UNAVAILABLE_VIDEOS, null) ?: return emptySet()
+        return runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrDefault(emptySet())
     }
 }

@@ -61,6 +61,9 @@ object YouTubeMusicClient {
     private var visitorFetched = false
 
     @Volatile
+    private var lastVisitorAttemptMs = 0L
+
+    @Volatile
     var regionCode: String = "IN"
 
     val HOME_SUPPLEMENT_BROWSE_IDS = listOf(
@@ -162,19 +165,26 @@ object YouTubeMusicClient {
         synchronized(visitorLock) {
             visitorData = null
             visitorFetched = false
+            lastVisitorAttemptMs = 0L
         }
     }
 
     /**
      * Mints an anonymous `visitorData` + live `INNERTUBE_CLIENT_VERSION` from
      * `music.youtube.com`, matching BitChord's `Innertube.ensureVisitorData()`.
-     * Without `visitorData`, YouTube Music's `FEmusic_home` continuation returns empty!
+     * Retries cleanly after transient cold-start failures instead of caching failure until restart.
      */
     private fun ensureVisitorSession() {
-        if (visitorFetched) return
+        if (visitorFetched && !visitorData.isNullOrBlank()) return
+        val now = System.currentTimeMillis()
+        if (visitorFetched && now - lastVisitorAttemptMs < 8_000L) return
         synchronized(visitorLock) {
-            if (visitorFetched) return
+            if (visitorFetched && !visitorData.isNullOrBlank()) return
+            val innerNow = System.currentTimeMillis()
+            if (visitorFetched && innerNow - lastVisitorAttemptMs < 8_000L) return
+            lastVisitorAttemptMs = innerNow
             val cookies = YouTubeMusicCookieStore.cookieHeader()
+            var ok = false
             runCatching {
                 val reqBuilder = Request.Builder()
                     .url("https://music.youtube.com/")
@@ -195,11 +205,12 @@ object YouTubeMusicClient {
                         CLIENT_VERSION_RE.find(html)?.groupValues?.getOrNull(1)
                             ?.takeIf { it.isNotBlank() }
                             ?.let { liveClientVersion = it }
-                        Log.d(TAG, "minted visitorData=${!visitorData.isNullOrBlank()} cver=$liveClientVersion auth=${cookies.isNotBlank()}")
+                        ok = !visitorData.isNullOrBlank()
+                        Log.d(TAG, "minted visitorData=$ok cver=$liveClientVersion auth=${cookies.isNotBlank()}")
                     }
                 }
             }.onFailure { Log.w(TAG, "visitorData fetch failed: ${it.message}") }
-            visitorFetched = true
+            visitorFetched = ok
         }
     }
 
@@ -324,6 +335,7 @@ object YouTubeMusicClient {
                 query = mapOf("ctoken" to continuation, "continuation" to continuation, "type" to "next"),
             )
         } else {
+            // Try VLLM twice before falling back so transient network blips don't flip Liked Songs order
             val vllm = post(
                 path = "browse",
                 body = buildJsonObject {
@@ -331,6 +343,13 @@ object YouTubeMusicClient {
                     put("context", baseContext())
                 },
             )?.takeIf { hasLikedItems(it) }
+                ?: post(
+                    path = "browse",
+                    body = buildJsonObject {
+                        put("browseId", "VLLM")
+                        put("context", baseContext())
+                    },
+                )?.takeIf { hasLikedItems(it) }
             if (vllm != null) {
                 vllm
             } else {
