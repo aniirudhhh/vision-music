@@ -112,6 +112,7 @@ object MusicPlayerEngine {
     private var prefetchedNextSongId: String? = null
     private var prefetchedNextStream: ResolvedAudioStream? = null
     private var stagedSongId: String? = null
+    private var activeMixTargetSongId: String? = null
     private var suppressAutoMixAfterSeek: Boolean = false
     private var isAlbumContext: Boolean = false
 
@@ -776,11 +777,17 @@ object MusicPlayerEngine {
 
     fun removeFromQueue(index: Int) {
         if (index !in queue.indices || index == currentIndex) return
+        val removed = queue[index]
         val updated = queue.toMutableList().apply { removeAt(index) }
         if (index < currentIndex) currentIndex -= 1
         queue = updated
-        invalidateStagedMix()
+        if (isMixing && removed.id == activeMixTargetSongId) {
+            cancelActiveMix()
+        } else {
+            invalidateStagedMix()
+        }
         persistSession()
+        prefetchNextTrack()
     }
 
     private fun restoreSessionIfNeeded() {
@@ -1243,6 +1250,7 @@ object MusicPlayerEngine {
         if (isMixing) return
 
         isMixing = true
+        activeMixTargetSongId = nextSong.id
         mixStatusLabel = ""
         mixTransitionJob?.cancel()
         mixTransitionJob = scope.launch {
@@ -1398,6 +1406,7 @@ object MusicPlayerEngine {
                 }
             } finally {
                 isMixing = false
+                activeMixTargetSongId = null
                 mixStatusLabel = ""
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
@@ -1408,6 +1417,7 @@ object MusicPlayerEngine {
         mixTransitionJob?.cancel()
         mixTransitionJob = null
         isMixing = false
+        activeMixTargetSongId = null
         mixStatusLabel = ""
         stagedSongId = null
         player?.let { active ->

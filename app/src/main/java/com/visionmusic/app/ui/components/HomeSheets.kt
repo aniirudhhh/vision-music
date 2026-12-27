@@ -86,12 +86,13 @@ fun MusicContextMenuSheet(
     onShare: () -> Unit = {},
     onShuffleAll: (() -> Unit)? = null,
     onOpenDetail: (() -> Unit)? = null,
+    visible: Boolean = true,
 ) {
     val palette = MaterialTheme.visionPalette
-    var showPlaylistPicker by remember { mutableStateOf(false) }
-    var newPlaylistName by remember { mutableStateOf("") }
+    var showPlaylistPicker by remember(item.id) { mutableStateOf(false) }
+    var newPlaylistName by remember(item.id) { mutableStateOf("") }
 
-    VisionGlassSheet(onDismissRequest = onDismiss) {
+    VisionInWindowSheet(visible = visible, onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

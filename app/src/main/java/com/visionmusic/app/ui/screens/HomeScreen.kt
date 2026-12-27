@@ -68,6 +68,7 @@ import com.visionmusic.app.data.MoodTile
 import com.visionmusic.app.data.MusicChip
 import com.visionmusic.app.data.MusicShelf
 import com.visionmusic.app.data.MusicShelfItem
+import com.visionmusic.app.data.ShelfItemKind
 import com.visionmusic.app.data.ShelfLayout
 import com.visionmusic.app.data.SongItem
 import com.visionmusic.app.data.YouTubeMusicClient
@@ -374,6 +375,15 @@ fun HomeScreen(
                                     isPlaying = isPlaying,
                                     onItemClick = { onItemClick(it, shelf.title) },
                                     onItemMenu = { onItemMenu(it, shelf.title) },
+                                    onRandomSong = {
+                                        val pool = shelves.flatMap { it.items }
+                                            .filter { it.kind == ShelfItemKind.SONG }
+                                            .distinctBy { it.id }
+                                        val candidates = pool.filterNot { it.id == currentSong?.id }.ifEmpty { pool }
+                                        candidates.randomOrNull()?.let { picked ->
+                                            onItemClick(picked, shelf.title)
+                                        }
+                                    },
                                 )
 
                                 ShelfLayout.TRACK_LIST -> TrackColumnsShelf(
@@ -489,10 +499,20 @@ private fun SpeedDialShelf(
     isPlaying: Boolean,
     onItemClick: (MusicShelfItem) -> Unit,
     onItemMenu: (MusicShelfItem) -> Unit,
+    onRandomSong: () -> Unit = {},
 ) {
     val palette = MaterialTheme.visionPalette
     val view = LocalView.current
-    val pages = remember(shelf.items) { shelf.items.take(27).chunked(9) }
+    // Reserve bottom-right corner slot (index 8) on page 0 for the Dice random-song button
+    val pages = remember(shelf.items) {
+        val raw = shelf.items.take(26)
+        if (raw.isEmpty()) emptyList()
+        else buildList {
+            add(raw.take(8))
+            val rest = raw.drop(8)
+            if (rest.isNotEmpty()) addAll(rest.chunked(9))
+        }
+    }
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
 
     Column(modifier = Modifier.padding(bottom = 24.dp)) {
@@ -503,7 +523,12 @@ private fun SpeedDialShelf(
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) { pageIdx ->
-            val rows = pages[pageIdx].chunked(3)
+            val pageSlots: List<MusicShelfItem?> = if (pageIdx == 0) {
+                pages[pageIdx] + null
+            } else {
+                pages[pageIdx]
+            }
+            val rows = pageSlots.chunked(3)
             Column(verticalArrangement = Arrangement.spacedBy(SPEED_DIAL_GAP)) {
                 rows.forEach { rowItems ->
                     Row(
@@ -511,68 +536,117 @@ private fun SpeedDialShelf(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         rowItems.forEach { item ->
-                            val isCurrent = currentSong?.id == item.id
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(VisionRadius.card))
-                                    .background(palette.surfaceCard)
-                                    .border(
-                                        0.75.dp,
-                                        if (isCurrent) palette.accent else palette.borderSubtle,
-                                        RoundedCornerShape(VisionRadius.card),
-                                    )
-                                    .combinedClickable(
-                                        onClick = { onItemClick(item) },
-                                        onLongClick = {
-                                            runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-                                            onItemMenu(item)
-                                        },
-                                    ),
-                            ) {
-                                AsyncImage(
-                                    model = item.artworkUrl,
-                                    contentDescription = item.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                            if (item == null) {
+                                // Dice button: bottom-right corner of Speed Dial page 0
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(VisionRadius.card))
                                         .background(
-                                            Brush.verticalGradient(
-                                                0f to Color.Transparent,
-                                                0.52f to Color.Transparent,
-                                                1f to Color.Black.copy(alpha = 0.84f),
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    palette.surfaceElevated,
+                                                    palette.surfaceCard,
+                                                ),
                                             ),
+                                        )
+                                        .border(
+                                            0.75.dp,
+                                            palette.borderDefault,
+                                            RoundedCornerShape(VisionRadius.card),
+                                        )
+                                        .clickable {
+                                            runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
+                                            onRandomSong()
+                                        },
+                                ) {
+                                    Icon(
+                                        imageVector = MusicIcons.Dice,
+                                        contentDescription = "Play random song",
+                                        tint = palette.accent,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .align(Alignment.Center)
+                                            .padding(bottom = 4.dp),
+                                    )
+                                    Text(
+                                        text = "Random",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                         ),
-                                )
-                                if (isCurrent) {
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    )
+                                }
+                            } else {
+                                val isCurrent = currentSong?.id == item.id
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(VisionRadius.card))
+                                        .background(palette.surfaceCard)
+                                        .border(
+                                            0.75.dp,
+                                            if (isCurrent) palette.accent else palette.borderSubtle,
+                                            RoundedCornerShape(VisionRadius.card),
+                                        )
+                                        .combinedClickable(
+                                            onClick = { onItemClick(item) },
+                                            onLongClick = {
+                                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                                onItemMenu(item)
+                                            },
+                                        ),
+                                ) {
+                                    AsyncImage(
+                                        model = item.artworkUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f))
-                                            .padding(5.dp),
-                                    ) {
-                                        AnimatedPlayingBars(isPlaying = isPlaying)
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    0f to Color.Transparent,
+                                                    0.52f to Color.Transparent,
+                                                    1f to Color.Black.copy(alpha = 0.84f),
+                                                ),
+                                            ),
+                                    )
+                                    if (isCurrent) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .padding(5.dp),
+                                        ) {
+                                            AnimatedPlayingBars(isPlaying = isPlaying)
+                                        }
                                     }
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    )
                                 }
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                                )
                             }
                         }
                         repeat(3 - rowItems.size) {

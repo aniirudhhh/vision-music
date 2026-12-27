@@ -39,6 +39,10 @@ private const val VIDEO_IGNORE_DRIFT_MS = 35L
 private const val VIDEO_SYNC_INTERVAL_MS = 250L
 private const val VIDEO_SEEK_COOLDOWN_MS = 1_400L
 
+// Persisted in-memory per session so reopening fullscreen starts edge-to-edge on frame 1 (zero letterbox flash!)
+private val letterboxZoomCache = java.util.concurrent.ConcurrentHashMap<String, Float>()
+private val videoAspectCache = java.util.concurrent.ConcurrentHashMap<String, Float>()
+
 /**
  * BitChord-inspired silent music video renderer synced strictly to the main audio player's clock.
  *
@@ -92,8 +96,8 @@ fun MusicVideoSurface(
     var firstFrameRendered by remember(videoPlayer) { mutableStateOf(false) }
     var firstFrameCount by remember(videoPlayer) { mutableStateOf(0) }
     var textureViewRef by remember(videoPlayer) { mutableStateOf<TextureView?>(null) }
-    var currentVideoAspect by remember(videoPlayer) { mutableStateOf(16f / 9f) }
-    var letterboxZoom by remember(videoPlayer) { mutableStateOf(1f) }
+    var currentVideoAspect by remember(videoPlayer) { mutableStateOf(videoAspectCache[videoId] ?: (16f / 9f)) }
+    var letterboxZoom by remember(videoPlayer) { mutableStateOf(letterboxZoomCache[videoId] ?: 1f) }
 
     fun applyCropTransform(view: TextureView?) {
         if (view == null || !centerCrop) {
@@ -185,6 +189,7 @@ fun MusicVideoSurface(
                 if (w > 0f && videoSize.height > 0) {
                     val aspect = (w / videoSize.height).coerceIn(0.6f, 2.6f)
                     currentVideoAspect = aspect
+                    videoAspectCache[currentVideoId] = aspect
                     currentOnAspect(aspect)
                     textureViewRef?.post { applyCropTransform(textureViewRef) }
                 }
@@ -211,6 +216,7 @@ fun MusicVideoSurface(
         val view = textureViewRef ?: return@LaunchedEffect
         delay(380L)
         detectLetterboxZoom(view)?.let { zoom ->
+            if (zoom > 1.02f) letterboxZoomCache[videoId] = zoom
             if (abs(zoom - letterboxZoom) > 0.02f) {
                 letterboxZoom = zoom
                 applyCropTransform(view)
@@ -220,6 +226,7 @@ fun MusicVideoSurface(
         // Second pass in case the intro began with a dark fade-in
         delay(2_200L)
         detectLetterboxZoom(view)?.let { zoom ->
+            if (zoom > 1.02f) letterboxZoomCache[videoId] = zoom
             if (abs(zoom - letterboxZoom) > 0.02f) {
                 letterboxZoom = zoom
                 applyCropTransform(view)
@@ -231,8 +238,8 @@ fun MusicVideoSurface(
     // Resolve the real Official Music Video (never a static square cover Art Track!)
     LaunchedEffect(videoId, maxHeight) {
         firstFrameRendered = false
-        letterboxZoom = 1f
-        currentVideoAspect = 16f / 9f
+        letterboxZoom = letterboxZoomCache[videoId] ?: 1f
+        currentVideoAspect = videoAspectCache[videoId] ?: (16f / 9f)
         videoPlayer.stop()
         videoPlayer.clearMediaItems()
         textureViewRef?.post { applyCropTransform(textureViewRef) }

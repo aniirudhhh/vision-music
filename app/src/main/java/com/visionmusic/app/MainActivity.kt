@@ -1304,13 +1304,16 @@ private fun VisionMusicRoot(
             )
         }
 
-        // Context-aware frosted-glass menu sheet (long-press or overflow `⋮`)
-        menuItem?.let { item ->
+        // Context-aware in-window frosted-glass menu sheet (instant open/close, zero tap swallowing!)
+        var lastMenuItem by remember { mutableStateOf<MusicShelfItem?>(null) }
+        if (menuItem != null) lastMenuItem = menuItem
+        lastMenuItem?.let { item ->
             val song = item.toSong()
             val isCurrent = playerHost.currentSong?.id == song.id
             val queueIdx = playerHost.queue.indexOfFirst { it.id == song.id }
             val plIdForRemove = menuFromPlaylistId
             MusicContextMenuSheet(
+                visible = menuItem != null,
                 item = item,
                 isLiked = playerHost.isLiked(song.id),
                 isCurrentTrack = isCurrent,
