@@ -27,6 +27,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,9 +51,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.visionmusic.app.data.AppReleaseInfo
+import com.visionmusic.app.data.AppUpdater
 import com.visionmusic.app.data.BrowsePageDetail
 import com.visionmusic.app.data.MusicChip
 import com.visionmusic.app.data.MusicLibraryStore
+import com.visionmusic.app.data.UpdateCheckResult
 import com.visionmusic.app.data.MusicSearchFilter
 import com.visionmusic.app.data.MusicShelf
 import com.visionmusic.app.data.MusicShelfItem
@@ -76,6 +80,7 @@ import com.visionmusic.app.ui.components.SettingsScreen
 import com.visionmusic.app.ui.nav.FloatingNavigationItem
 import com.visionmusic.app.ui.nav.rememberVisionNavBarScrollState
 import com.visionmusic.app.ui.screens.ArtistScreen
+import com.visionmusic.app.ui.screens.AutoMixSettingsScreen
 import com.visionmusic.app.ui.screens.HomeScreen
 import com.visionmusic.app.ui.screens.LibraryScreen
 import com.visionmusic.app.ui.screens.LocalPlaylist
@@ -174,9 +179,13 @@ private fun VisionMusicRoot(
     var dismissedPlayerByDrag by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showAutoMixSettings by remember { mutableStateOf(false) }
     var showPlaybackOptionsSheet by remember { mutableStateOf(false) }
     var showAccountScreen by remember { mutableStateOf(false) }
     var showYtLogin by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
+    var updateDownloadError by remember { mutableStateOf<String?>(null) }
     var isRefreshingProfile by remember { mutableStateOf(false) }
     val ytConnected by YouTubeMusicCookieStore.isConnected.collectAsState()
     val ytProfile by YouTubeMusicCookieStore.accountProfile.collectAsState()
@@ -225,6 +234,9 @@ private fun VisionMusicRoot(
         onDispose { playerHost.setOnRemoteLikeChanged(null) }
     }
     var activeLocalPlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
+    var renameTargetPlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
+    var renamePlaylistText by remember { mutableStateOf("") }
+    var deleteTargetPlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
     var activeLibrarySection by remember { mutableStateOf<String?>(null) } // "liked" | "history" | "downloads"
 
     // ---- Sheets & detail screen state ----
@@ -586,6 +598,12 @@ private fun VisionMusicRoot(
 
     LaunchedEffect(Unit) {
         loadHome()
+        launch {
+            val check = AppUpdater.checkForUpdate()
+            if (check is UpdateCheckResult.Available) {
+                availableUpdate = check.release
+            }
+        }
         if (YouTubeMusicCookieStore.isConnected.value) {
             launch {
                 YouTubeMusicClient.fetchAccountProfile()?.let {
@@ -771,6 +789,13 @@ private fun VisionMusicRoot(
                                 name = name,
                             )
                         },
+                        onEditPlaylist = { pl ->
+                            renamePlaylistText = pl.name
+                            renameTargetPlaylist = pl
+                        },
+                        onDeletePlaylist = { pl ->
+                            deleteTargetPlaylist = pl
+                        },
                         onOpenProfile = { showProfileSheet = true },
                         ytSavedPlaylists = if (ytConnected) ytSavedPlaylists else emptyList(),
                         onOpenRemotePlaylist = { item -> openDetail(item) },
@@ -895,6 +920,8 @@ private fun VisionMusicRoot(
                                     }
                                 },
                                 onRetry = { openDetail(route) },
+                                defaultReversed = route.kind == ShelfItemKind.PLAYLIST,
+                                showSortToggle = route.kind == ShelfItemKind.PLAYLIST,
                             )
                         }
                     }
@@ -933,6 +960,14 @@ private fun VisionMusicRoot(
                             emptyTitle = "Playlist is empty",
                             emptySubtitle = "Open any song's menu and choose Add to playlist.",
                             showRetry = false,
+                            showSortToggle = true,
+                            onEditPlaylist = {
+                                renamePlaylistText = livePl.name
+                                renameTargetPlaylist = livePl
+                            },
+                            onDeletePlaylist = {
+                                deleteTargetPlaylist = livePl
+                            },
                         )
                     }
 
@@ -985,6 +1020,7 @@ private fun VisionMusicRoot(
                             totalCountOverride = likedTotal,
                             loadingMore = ytLikedLoadingMore,
                             onLoadMore = if (ytConnected && ytLikedContinuation != null) ::loadMoreYtLiked else null,
+                            showSortToggle = true,
                         )
                     }
 
@@ -1055,7 +1091,7 @@ private fun VisionMusicRoot(
 
         // Coordinated liquid-glass dock: always mounted beneath the fullscreen player so it is
         // already in place with zero lag the moment you swipe down or tap Close.
-        if (!showSettingsScreen && !showAccountScreen && !showYtLogin) MorphingMusicNavDock(
+        if (!showSettingsScreen && !showAutoMixSettings && !showAccountScreen && !showYtLogin) MorphingMusicNavDock(
             items = listOf(
                 FloatingNavigationItem(
                     label = "Home",
@@ -1169,6 +1205,12 @@ private fun VisionMusicRoot(
                 ytConnected = ytConnected,
                 ytAccountName = ytAccountName,
                 onOpenAccountScreen = { showAccountScreen = true },
+                onOpenAutoMixSettings = { showAutoMixSettings = true },
+                onUpdateAvailable = { release ->
+                    updateDownloadError = null
+                    updateDownloadProgress = null
+                    availableUpdate = release
+                },
                 onRegionChanged = {
                     homeShelves = emptyList()
                     homeChips = emptyList()
@@ -1176,6 +1218,18 @@ private fun VisionMusicRoot(
                     loadHome(refreshing = false)
                 },
                 onBack = { showSettingsScreen = false },
+            )
+        }
+
+        // Dedicated full-screen AutoMix & Transitions customization screen
+        AnimatedVisibility(
+            visible = showAutoMixSettings,
+            enter = slideInHorizontally(tween(320, easing = screenEasing)) { it / 4 } + fadeIn(tween(240)),
+            exit = slideOutHorizontally(tween(280, easing = screenEasing)) { it / 4 } + fadeOut(tween(200)),
+        ) {
+            AutoMixSettingsScreen(
+                host = playerHost,
+                onBack = { showAutoMixSettings = false },
             )
         }
 
@@ -1273,7 +1327,7 @@ private fun VisionMusicRoot(
                 onAddToPlaylist = { plId ->
                     localPlaylists = localPlaylists.map { pl ->
                         if (pl.id == plId && pl.tracks.none { it.id == song.id }) {
-                            pl.copy(tracks = pl.tracks + song)
+                            pl.copy(tracks = listOf(song) + pl.tracks)
                         } else pl
                     }
                 },
@@ -1356,6 +1410,174 @@ private fun VisionMusicRoot(
                 onVideoQualitySelected = { playerHost.videoQualityMaxHeight = it },
                 onDismiss = { showPlaybackOptionsSheet = false },
             )
+        }
+
+        // Rename local playlist dialog
+        renameTargetPlaylist?.let { target ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { renameTargetPlaylist = null },
+                containerColor = palette.surfaceElevated,
+                title = { androidx.compose.material3.Text("Rename playlist", color = palette.textPrimary) },
+                text = {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = renamePlaylistText,
+                        onValueChange = { renamePlaylistText = it },
+                        placeholder = { androidx.compose.material3.Text("Playlist name", color = palette.textMuted) },
+                        singleLine = true,
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary,
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.borderDefault,
+                        ),
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            val trimmed = renamePlaylistText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                localPlaylists = localPlaylists.map { pl ->
+                                    if (pl.id == target.id) pl.copy(name = trimmed) else pl
+                                }
+                                if (activeLocalPlaylist?.id == target.id) {
+                                    activeLocalPlaylist = activeLocalPlaylist?.copy(name = trimmed)
+                                }
+                            }
+                            renameTargetPlaylist = null
+                        },
+                    ) {
+                        androidx.compose.material3.Text("Save", color = palette.accent)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { renameTargetPlaylist = null }) {
+                        androidx.compose.material3.Text("Cancel", color = palette.textMuted)
+                    }
+                },
+            )
+        }
+
+        // Delete local playlist confirmation dialog
+        deleteTargetPlaylist?.let { target ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { deleteTargetPlaylist = null },
+                containerColor = palette.surfaceElevated,
+                title = { androidx.compose.material3.Text("Delete playlist?", color = palette.textPrimary) },
+                text = {
+                    androidx.compose.material3.Text(
+                        "\"${target.name}\" will be removed from your library.",
+                        color = palette.textSecondary,
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            localPlaylists = localPlaylists.filterNot { it.id == target.id }
+                            if (activeLocalPlaylist?.id == target.id) {
+                                activeLocalPlaylist = null
+                            }
+                            deleteTargetPlaylist = null
+                        },
+                    ) {
+                        androidx.compose.material3.Text("Delete", color = palette.danger)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { deleteTargetPlaylist = null }) {
+                        androidx.compose.material3.Text("Cancel", color = palette.textMuted)
+                    }
+                },
+            )
+        }
+
+        // In-app GitHub Releases update sheet
+        availableUpdate?.let { release ->
+            val downloading = updateDownloadProgress != null
+            val sizeMb = if (release.apkSizeBytes > 0L) {
+                " · ${"%.1f".format(release.apkSizeBytes / (1024f * 1024f))} MB"
+            } else ""
+            com.visionmusic.app.ui.components.VisionGlassSheet(
+                onDismissRequest = { if (!downloading) availableUpdate = null },
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                ) {
+                    androidx.compose.material3.Text(
+                        text = "Update available",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.textPrimary,
+                    )
+                    androidx.compose.material3.Text(
+                        text = "${release.tagName}$sizeMb",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.accent,
+                    )
+                    if (release.notes.isNotBlank()) {
+                        androidx.compose.material3.Text(
+                            text = release.notes.take(400),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    updateDownloadError?.let { err ->
+                        androidx.compose.material3.Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+                    if (downloading) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { updateDownloadProgress ?: 0f },
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                    ) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { availableUpdate = null },
+                            enabled = !downloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            androidx.compose.material3.Text("Later", color = palette.textMuted)
+                        }
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                updateDownloadError = null
+                                updateDownloadProgress = 0f
+                                scope.launch {
+                                    val err = AppUpdater.downloadAndInstall(
+                                        context = context,
+                                        release = release,
+                                        onProgress = { p -> updateDownloadProgress = p },
+                                    )
+                                    updateDownloadProgress = null
+                                    if (err != null) {
+                                        updateDownloadError = err
+                                    } else {
+                                        availableUpdate = null
+                                    }
+                                }
+                            },
+                            enabled = !downloading,
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent,
+                            ),
+                            modifier = Modifier.weight(1.4f),
+                        ) {
+                            androidx.compose.material3.Text(if (downloading) "Downloading…" else "Update now")
+                        }
+                    }
+                }
+            }
         }
     }
     }

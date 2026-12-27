@@ -1,8 +1,10 @@
 package com.visionmusic.app.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +67,7 @@ data class LocalPlaylist(
  * - Horizontal `Playlists` shelf with `+ New playlist` leading card
  * - Compact recent tracks preview underneath
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     likedSongs: List<SongItem>,
@@ -79,6 +82,8 @@ fun LibraryScreen(
     onOpenDownloads: () -> Unit,
     onOpenPlaylist: (LocalPlaylist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
+    onEditPlaylist: ((LocalPlaylist) -> Unit)? = null,
+    onDeletePlaylist: ((LocalPlaylist) -> Unit)? = null,
     onOpenProfile: () -> Unit,
     ytSavedPlaylists: List<MusicShelfItem> = emptyList(),
     onOpenRemotePlaylist: ((MusicShelfItem) -> Unit)? = null,
@@ -89,6 +94,7 @@ fun LibraryScreen(
     val palette = MaterialTheme.visionPalette
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var menuPlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
 
     LazyColumn(
         contentPadding = PaddingValues(bottom = bottomPadding),
@@ -253,7 +259,14 @@ fun LibraryScreen(
                         Column(
                             modifier = Modifier
                                 .width(142.dp)
-                                .clickable { onOpenPlaylist(pl) },
+                                .combinedClickable(
+                                    onClick = { onOpenPlaylist(pl) },
+                                    onLongClick = {
+                                        if (onEditPlaylist != null || onDeletePlaylist != null) {
+                                            menuPlaylist = pl
+                                        }
+                                    },
+                                ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
@@ -454,6 +467,60 @@ fun LibraryScreen(
                 }
             },
         )
+    }
+
+    menuPlaylist?.let { pl ->
+        com.visionmusic.app.ui.components.VisionGlassSheet(
+            onDismissRequest = { menuPlaylist = null },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = pl.name,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                if (onEditPlaylist != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                menuPlaylist = null
+                                onEditPlaylist(pl)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(MusicIcons.Settings, contentDescription = "Rename", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                        Text("Rename playlist", style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+                    }
+                }
+                if (onDeletePlaylist != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                menuPlaylist = null
+                                onDeletePlaylist(pl)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(MusicIcons.Close, contentDescription = "Delete", tint = palette.danger, modifier = Modifier.size(20.dp))
+                        Text("Delete playlist", style = MaterialTheme.typography.bodyLarge, color = palette.danger)
+                    }
+                }
+            }
+        }
     }
 }
 

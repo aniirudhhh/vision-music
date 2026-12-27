@@ -128,6 +128,32 @@ class MusicPlayerHost(
         get() = MusicPlayerEngine.crossfadeSeconds
         set(value) { MusicPlayerEngine.crossfadeSeconds = value }
 
+    var autoMixBassSwapPct: Int
+        get() = MusicPlayerEngine.autoMixBassSwapPct
+        set(value) { MusicPlayerEngine.autoMixBassSwapPct = value }
+
+    var autoMixMaxTempoPct: Int
+        get() = MusicPlayerEngine.autoMixMaxTempoPct
+        set(value) { MusicPlayerEngine.autoMixMaxTempoPct = value }
+
+    var autoMixTrimSilence: Boolean
+        get() = MusicPlayerEngine.autoMixTrimSilence
+        set(value) { MusicPlayerEngine.autoMixTrimSilence = value }
+
+    var autoMixSkipAlbums: Boolean
+        get() = MusicPlayerEngine.autoMixSkipAlbums
+        set(value) { MusicPlayerEngine.autoMixSkipAlbums = value }
+
+    var autoMixShowIndicator: Boolean
+        get() = MusicPlayerEngine.autoMixShowIndicator
+        set(value) { MusicPlayerEngine.autoMixShowIndicator = value }
+
+    var keepScreenOnVideo: Boolean
+        get() = MusicPlayerEngine.keepScreenOnVideo
+        set(value) { MusicPlayerEngine.keepScreenOnVideo = value }
+
+    fun resetAutoMixDefaults() = MusicPlayerEngine.resetAutoMixDefaults()
+
     val isMixing: Boolean get() = MusicPlayerEngine.isMixing
     val mixStatusLabel: String get() = MusicPlayerEngine.mixStatusLabel
 

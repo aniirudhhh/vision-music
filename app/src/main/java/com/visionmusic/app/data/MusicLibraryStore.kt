@@ -34,6 +34,12 @@ data class PlaybackPrefs(
     val playbackSpeed: Float = 1.0f,
     val autoMixMode: String = "auto_mix",
     val crossfadeSeconds: Int = 6,
+    val autoMixBassSwapPct: Int = 75,
+    val autoMixMaxTempoPct: Int = 7,
+    val autoMixTrimSilence: Boolean = true,
+    val autoMixSkipAlbums: Boolean = true,
+    val autoMixShowIndicator: Boolean = true,
+    val keepScreenOnVideo: Boolean = true,
 )
 
 /**
@@ -65,6 +71,12 @@ object MusicLibraryStore {
     private const val KEY_PLAYBACK_SPEED = "pref_playback_speed"
     private const val KEY_AUTOMIX_MODE = "pref_automix_mode"
     private const val KEY_CROSSFADE_SEC = "pref_crossfade_sec"
+    private const val KEY_AUTOMIX_BASS_PCT = "pref_automix_bass_pct"
+    private const val KEY_AUTOMIX_TEMPO_PCT = "pref_automix_tempo_pct"
+    private const val KEY_AUTOMIX_TRIM = "pref_automix_trim_silence"
+    private const val KEY_AUTOMIX_SKIP_ALBUMS = "pref_automix_skip_albums"
+    private const val KEY_AUTOMIX_INDICATOR = "pref_automix_show_indicator"
+    private const val KEY_KEEP_SCREEN_ON_VIDEO = "pref_keep_screen_on_video"
     private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
     private const val MAX_HISTORY = 40
     private const val MAX_RECENT_SEARCHES = 10
@@ -137,6 +149,12 @@ object MusicLibraryStore {
             .putFloat(KEY_PLAYBACK_SPEED, values.playbackSpeed)
             .putString(KEY_AUTOMIX_MODE, values.autoMixMode)
             .putInt(KEY_CROSSFADE_SEC, values.crossfadeSeconds)
+            .putInt(KEY_AUTOMIX_BASS_PCT, values.autoMixBassSwapPct)
+            .putInt(KEY_AUTOMIX_TEMPO_PCT, values.autoMixMaxTempoPct)
+            .putBoolean(KEY_AUTOMIX_TRIM, values.autoMixTrimSilence)
+            .putBoolean(KEY_AUTOMIX_SKIP_ALBUMS, values.autoMixSkipAlbums)
+            .putBoolean(KEY_AUTOMIX_INDICATOR, values.autoMixShowIndicator)
+            .putBoolean(KEY_KEEP_SCREEN_ON_VIDEO, values.keepScreenOnVideo)
             .apply()
     }
 
@@ -163,6 +181,12 @@ object MusicLibraryStore {
             playbackSpeed = sp.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
             autoMixMode = sp.getString(KEY_AUTOMIX_MODE, "auto_mix")?.takeIf { it.isNotBlank() } ?: "auto_mix",
             crossfadeSeconds = sp.getInt(KEY_CROSSFADE_SEC, 6).coerceIn(2, 12),
+            autoMixBassSwapPct = sp.getInt(KEY_AUTOMIX_BASS_PCT, 75).coerceIn(0, 100),
+            autoMixMaxTempoPct = sp.getInt(KEY_AUTOMIX_TEMPO_PCT, 7).coerceIn(0, 10),
+            autoMixTrimSilence = sp.getBoolean(KEY_AUTOMIX_TRIM, true),
+            autoMixSkipAlbums = sp.getBoolean(KEY_AUTOMIX_SKIP_ALBUMS, true),
+            autoMixShowIndicator = sp.getBoolean(KEY_AUTOMIX_INDICATOR, true),
+            keepScreenOnVideo = sp.getBoolean(KEY_KEEP_SCREEN_ON_VIDEO, true),
         )
     }
 

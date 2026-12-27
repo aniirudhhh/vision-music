@@ -41,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,9 +112,18 @@ fun PlaylistDetailScreen(
     totalCountOverride: Int? = null,
     loadingMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
+    defaultReversed: Boolean = false,
+    showSortToggle: Boolean = false,
+    onEditPlaylist: (() -> Unit)? = null,
+    onDeletePlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = MaterialTheme.visionPalette
+    var showManageSheet by remember { mutableStateOf(false) }
+    var reversedOrder by remember(title, defaultReversed) { mutableStateOf(defaultReversed) }
+    val shownTracks = remember(tracks, reversedOrder) {
+        if (reversedOrder) tracks.asReversed() else tracks
+    }
     val view = LocalView.current
     val density = LocalDensity.current
     val listState = rememberLazyListState()
@@ -317,10 +328,10 @@ fun PlaylistDetailScreen(
                         GlassCircleAction(
                             icon = MusicIcons.Shuffle,
                             label = "Shuffle",
-                            enabled = tracks.isNotEmpty(),
+                            enabled = shownTracks.isNotEmpty(),
                             onClick = {
                                 runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
-                                onShuffleAll(tracks)
+                                onShuffleAll(shownTracks)
                             },
                         )
 
@@ -330,10 +341,10 @@ fun PlaylistDetailScreen(
                                 .weight(1f)
                                 .height(50.dp)
                                 .clip(CircleShape)
-                                .background(if (tracks.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.25f))
-                                .clickable(enabled = tracks.isNotEmpty()) {
+                                .background(if (shownTracks.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.25f))
+                                .clickable(enabled = shownTracks.isNotEmpty()) {
                                     runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
-                                    onPlayTrack(tracks.first(), tracks)
+                                    onPlayTrack(shownTracks.first(), shownTracks)
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
@@ -361,6 +372,15 @@ fun PlaylistDetailScreen(
                             enabled = true,
                             onClick = onShare,
                         )
+
+                        if (onEditPlaylist != null || onDeletePlaylist != null) {
+                            GlassCircleAction(
+                                icon = MusicIcons.MoreVertical,
+                                label = "Playlist options",
+                                enabled = true,
+                                onClick = { showManageSheet = true },
+                            )
+                        }
                     }
                 }
             }
@@ -421,7 +441,43 @@ fun PlaylistDetailScreen(
                 }
 
                 else -> {
-                    itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                    if (showSortToggle && shownTracks.size > 1) {
+                        item(key = "sort_toggle_row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 18.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${shownTracks.size} tracks shown",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.50f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                        .clickable {
+                                            runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
+                                            reversedOrder = !reversedOrder
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = if (reversedOrder) "Newest first" else "Default order",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White.copy(alpha = 0.90f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(shownTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                         val isCurrent = currentSong?.id == track.id
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -429,7 +485,7 @@ fun PlaylistDetailScreen(
                                     .fillMaxWidth()
                                     .background(if (isCurrent) Color.White.copy(alpha = 0.10f) else Color.Transparent)
                                     .combinedClickable(
-                                        onClick = { onPlayTrack(track, tracks) },
+                                        onClick = { onPlayTrack(track, shownTracks) },
                                         onLongClick = {
                                             runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
                                             onTrackMenu(
@@ -622,6 +678,78 @@ fun PlaylistDetailScreen(
                         tint = Color.White,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+            }
+        }
+    }
+
+    if (showManageSheet) {
+        com.visionmusic.app.ui.components.VisionGlassSheet(
+            onDismissRequest = { showManageSheet = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                if (onEditPlaylist != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showManageSheet = false
+                                onEditPlaylist()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = MusicIcons.Settings,
+                            contentDescription = "Rename playlist",
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Rename playlist",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textPrimary,
+                        )
+                    }
+                }
+                if (onDeletePlaylist != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showManageSheet = false
+                                onDeletePlaylist()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = MusicIcons.Close,
+                            contentDescription = "Delete playlist",
+                            tint = palette.danger,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Delete playlist",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.danger,
+                        )
+                    }
                 }
             }
         }

@@ -130,7 +130,8 @@ object TrackMixAnalyzer {
                     val cueIn = head?.let { detectCueInMs(it.rmsEnvelope) } ?: 0L
                     val cueOut = if (tail != null && finalDur > 15_000L) {
                         val relOut = detectCueOutMs(tail.rmsEnvelope)
-                        (tailStart + relOut).coerceIn(finalDur * 6 / 10, finalDur)
+                        val safeFloor = max(finalDur - 14_000L, finalDur * 85 / 100)
+                        (tailStart + relOut).coerceIn(safeFloor.coerceAtMost(finalDur), finalDur)
                     } else {
                         finalDur
                     }
@@ -331,15 +332,15 @@ object TrackMixAnalyzer {
         }
     }
 
-    /** First frame exceeding -32 dB relative to peak energy (skips dead air intros). */
+    /** First frame exceeding -17 dB relative to peak energy (skips dead air & near-silent intro pads). */
     private fun detectCueInMs(env: FloatArray): Long {
         val peak = env.maxOrNull() ?: return 0L
         if (peak < 0.02f) return 0L
-        val threshold = peak * 0.06f
+        val threshold = peak * 0.14f
         val idx = env.indexOfFirst { it >= threshold }.coerceAtLeast(0)
-        // Only trim meaningful leading silence (> 250ms), cap aggressively at 10s
+        // Only trim meaningful quiet openings (> 250ms), cap conservatively at 8s
         val rawMs = idx.toLong() * HOP_MS
-        return if (rawMs >= 250L) rawMs.coerceAtMost(10_000L) else 0L
+        return if (rawMs >= 250L) rawMs.coerceAtMost(8_000L) else 0L
     }
 
     /** Last frame exceeding -30 dB relative to peak energy (skips silent outro tails). */

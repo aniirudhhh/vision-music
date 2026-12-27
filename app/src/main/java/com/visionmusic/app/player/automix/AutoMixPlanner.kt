@@ -31,6 +31,7 @@ data class MixPlan(
     val inStartSpeed: Float = 1f,
     val inEndSpeed: Float = 1f,
     val useBassSwap: Boolean = false,
+    val bassSwapStrength: Float = 0.75f,
     val targetBpm: Float = 0f,
     val label: String = "",
 )
@@ -46,8 +47,6 @@ data class MixPlan(
  * - Falls back gracefully to a smooth equal-power or quick-trim blend if tempo or key clashes.
  */
 object AutoMixPlanner {
-    private const val MAX_TEMPO_SHIFT = 0.07f // ±7% max so vocals never sound chipmunk/sludgy
-
     fun plan(
         outProfile: TrackMixProfile?,
         inProfile: TrackMixProfile?,
@@ -56,20 +55,35 @@ object AutoMixPlanner {
         crossfadeSec: Int,
         repeatMode: MusicRepeatMode,
         isAlbumContext: Boolean,
+        bassSwapPct: Int = 75,
+        maxTempoPct: Int = 7,
+        trimSilence: Boolean = true,
+        skipAlbums: Boolean = true,
     ): MixPlan {
         val safeDur = (outProfile?.durationMs?.takeIf { it > 0L } ?: outDurationMs).coerceAtLeast(0L)
         if (mode == AutoMixMode.OFF || repeatMode == MusicRepeatMode.ONE || safeDur < 22_000L) {
             return MixPlan(MixStyle.NONE, safeDur, 0L, 0L)
         }
-        if (mode == AutoMixMode.AUTO_MIX && isAlbumContext) {
+        if (mode == AutoMixMode.AUTO_MIX && skipAlbums && isAlbumContext) {
             // Respect artistic album sequencing (matches Apple Music AutoMix)
             return MixPlan(MixStyle.NONE, safeDur, 0L, 0L)
         }
 
-        val cueOut = (outProfile?.cueOutMs?.takeIf { it in (safeDur * 55 / 100)..safeDur } ?: safeDur)
-        val cueIn = (inProfile?.cueInMs ?: 0L).coerceIn(0L, 8_000L)
+        val bassStrength = (bassSwapPct / 100f).coerceIn(0f, 1f)
+        val useBass = bassStrength >= 0.02f
+        val maxTempoShift = (maxTempoPct / 100f).coerceIn(0f, 0.10f)
+        val cueOut = if (trimSilence) {
+            outProfile?.cueOutMs?.takeIf { it in (safeDur * 55 / 100)..safeDur } ?: safeDur
+        } else {
+            safeDur
+        }
+        val cueIn = if (trimSilence) {
+            (inProfile?.cueInMs ?: 0L).coerceIn(0L, 8_000L)
+        } else {
+            0L
+        }
 
-        // Plain Crossfade mode: clean equal-power overlap with user duration + bass swap
+        // Plain Crossfade mode: clean equal-power overlap with user duration + customizable bass swap
         if (mode == AutoMixMode.CROSSFADE) {
             val durMs = (crossfadeSec.coerceIn(2, 12) * 1_000L).coerceAtMost(cueOut / 3)
             return MixPlan(
@@ -77,7 +91,8 @@ object AutoMixPlanner {
                 triggerAtMs = (cueOut - durMs).coerceAtLeast(5_000L),
                 durationMs = durMs,
                 inStartMs = cueIn,
-                useBassSwap = true,
+                useBassSwap = useBass,
+                bassSwapStrength = bassStrength,
                 label = "CROSSFADE",
             )
         }
@@ -88,22 +103,25 @@ object AutoMixPlanner {
         val outConf = outProfile?.tailConfidence ?: 0f
         val inConf = inProfile?.headConfidence ?: 0f
 
-        if (outBpm >= 65f && inBpm >= 65f && outConf >= 0.24f && inConf >= 0.24f) {
+        if (maxTempoShift > 0.005f && outBpm >= 65f && inBpm >= 65f && outConf >= 0.24f && inConf >= 0.24f) {
             val alignedInBpm = alignOctave(reference = outBpm, candidate = inBpm)
             val ratio = alignedInBpm / outBpm
             val relDiff = abs(1f - ratio)
             val keyCompat = TrackMixAnalyzer.chromaSimilarity(outProfile!!.tailChroma, inProfile!!.headChroma)
 
-            if (relDiff <= MAX_TEMPO_SHIFT * 2f) {
-                // Target midway tempo so neither track shifts more than ±7%
+            if (relDiff <= maxTempoShift * 2f) {
+                // Target midway tempo so neither track shifts more than ±maxTempoShift
                 val midBpm = (outBpm + alignedInBpm) * 0.5f
-                val outTargetSpeed = (midBpm / outBpm).coerceIn(1f - MAX_TEMPO_SHIFT, 1f + MAX_TEMPO_SHIFT)
-                val inStartSpeed = (midBpm / alignedInBpm).coerceIn(1f - MAX_TEMPO_SHIFT, 1f + MAX_TEMPO_SHIFT)
+                val outTargetSpeed = (midBpm / outBpm).coerceIn(1f - maxTempoShift, 1f + maxTempoShift)
+                val inStartSpeed = (midBpm / alignedInBpm).coerceIn(1f - maxTempoShift, 1f + maxTempoShift)
 
-                // Longer 6–8 bar blend when keys harmonize; tighter 4-bar blend otherwise
+                // Longer blend when keys harmonize; tighter blend otherwise, capped near user preference
+                val targetCapMs = (crossfadeSec.coerceIn(2, 12) * 1_000L)
                 val beatsPerBlend = if (keyCompat >= 0.62f) 16 else 12
                 val rawBlendMs = ((beatsPerBlend * 60_000f) / midBpm).toLong()
-                val blendMs = rawBlendMs.coerceIn(4_200L, 9_000L).coerceAtMost(cueOut / 3)
+                val blendMs = rawBlendMs
+                    .coerceIn(4_500L, targetCapMs.coerceAtLeast(5_000L))
+                    .coerceAtMost(cueOut / 3)
 
                 // Align incoming start right onto its detected beat phase
                 val alignedInStart = alignToBeatPhase(
@@ -121,34 +139,37 @@ object AutoMixPlanner {
                     outEndSpeed = outTargetSpeed,
                     inStartSpeed = inStartSpeed,
                     inEndSpeed = 1f,
-                    useBassSwap = true,
+                    useBassSwap = useBass,
+                    bassSwapStrength = bassStrength,
                     targetBpm = midBpm,
                     label = "MIXING · ${midBpm.roundToInt()} BPM",
                 )
             }
 
-            // Large BPM mismatch: clean short bass-swap transition with silence trim
+            // Large BPM mismatch: clean audible bass-swap transition with silence trim
             if (keyCompat < 0.42f) {
-                val trimMs = 2_400L
+                val trimMs = (crossfadeSec.coerceIn(3, 6) * 800L).coerceIn(3_500L, 4_800L)
                 return MixPlan(
                     style = MixStyle.QUICK_TRIM,
                     triggerAtMs = (cueOut - trimMs).coerceAtLeast(5_000L),
                     durationMs = trimMs,
                     inStartMs = cueIn,
-                    useBassSwap = true,
+                    useBassSwap = useBass,
+                    bassSwapStrength = bassStrength,
                     label = "AUTOMIX",
                 )
             }
         }
 
-        // Fallback when analysis is unavailable/low-confidence: musical equal-power + bass-swap + silence trim
-        val fallbackMs = (crossfadeSec.coerceIn(3, 8) * 1_000L).coerceAtMost(cueOut / 3)
+        // Fallback when analysis is unavailable/disabled: equal-power + customizable bass-swap + silence trim
+        val fallbackMs = (crossfadeSec.coerceIn(2, 12) * 1_000L).coerceAtMost(cueOut / 3)
         return MixPlan(
             style = MixStyle.EQUAL_POWER,
             triggerAtMs = (cueOut - fallbackMs).coerceAtLeast(5_000L),
             durationMs = fallbackMs,
             inStartMs = cueIn,
-            useBassSwap = true,
+            useBassSwap = useBass,
+            bassSwapStrength = bassStrength,
             label = "AUTOMIX",
         )
     }

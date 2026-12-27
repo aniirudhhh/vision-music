@@ -301,6 +301,7 @@ object YouTubeMusicClient {
         val continuation: String? = null,
         val totalCount: Int? = null,
         val artworkUrl: String = "",
+        val usedFallbackOrder: Boolean = false,
     )
 
     private val COUNT_NUM_RE = Regex("""([\d,]+)\s*(?:songs?|tracks?|videos?)""", RegexOption.IGNORE_CASE)
@@ -312,6 +313,7 @@ object YouTubeMusicClient {
     suspend fun fetchLikedMusicPage(continuation: String? = null): LikedMusicPage? = withContext(Dispatchers.IO) {
         if (!YouTubeMusicCookieStore.isConnected.value) return@withContext null
 
+        var usedFallback = false
         val root = if (!continuation.isNullOrBlank()) {
             post(
                 path = "browse",
@@ -322,25 +324,30 @@ object YouTubeMusicClient {
                 query = mapOf("ctoken" to continuation, "continuation" to continuation, "type" to "next"),
             )
         } else {
-            post(
+            val vllm = post(
                 path = "browse",
                 body = buildJsonObject {
                     put("browseId", "VLLM")
                     put("context", baseContext())
                 },
             )?.takeIf { hasLikedItems(it) }
-                ?: post(
+            if (vllm != null) {
+                vllm
+            } else {
+                usedFallback = true
+                post(
                     path = "browse",
                     body = buildJsonObject {
                         put("browseId", "FEmusic_liked_videos")
                         put("context", baseContext())
                     },
                 )
+            }
         } ?: return@withContext null
 
         val listItems = mutableListOf<JsonObject>()
         collectObjectsByKey(root, "musicResponsiveListItemRenderer", listItems)
-        val tracks = listItems.mapNotNull { row ->
+        val rawTracks = listItems.mapNotNull { row ->
             parseResponsiveListItem(row)?.takeIf { it.kind == ShelfItemKind.SONG }?.let { item ->
                 SongItem(
                     id = item.id,
@@ -353,6 +360,9 @@ object YouTubeMusicClient {
                 )
             }
         }.distinctBy { it.id }
+        // Only reverse automatically if VLLM failed and we had to fall back to FEmusic_liked_videos
+        val tracks = if (usedFallback) rawTracks.asReversed() else rawTracks
+        Log.d(TAG, "Liked page size=${tracks.size} fallback=$usedFallback first='${tracks.firstOrNull()?.title}' last='${tracks.lastOrNull()?.title}'")
 
         val nextToken = extractContinuationToken(root).takeIf { tracks.isNotEmpty() }
 
@@ -385,6 +395,7 @@ object YouTubeMusicClient {
             continuation = nextToken,
             totalCount = totalCount,
             artworkUrl = art,
+            usedFallbackOrder = usedFallback,
         )
     }
 

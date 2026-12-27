@@ -68,10 +68,17 @@ class ChunkedRangeDataSource(
         val toRead = minOf(length.toLong(), chunkRemaining).toInt()
         val read = upstream.read(buffer, offset, toRead)
         if (read == C.RESULT_END_OF_INPUT) {
+            val expectedChunk = chunkRemaining
             closeCurrentChunk()
-            return if (bytesRemaining > 0L) {
+            // Avoid infinite recursion if upstream returns EOF unexpectedly on a truncated range
+            return if (bytesRemaining > 0L && expectedChunk > 0L && bytesRemaining < (baseSpec?.length ?: Long.MAX_VALUE)) {
+                val prevPos = position
                 openNextChunk()
-                read(buffer, offset, length)
+                if (position == prevPos && chunkRemaining == expectedChunk) {
+                    C.RESULT_END_OF_INPUT
+                } else {
+                    read(buffer, offset, length)
+                }
             } else {
                 C.RESULT_END_OF_INPUT
             }
@@ -107,6 +114,6 @@ class ChunkedRangeDataSource(
     }
 
     companion object {
-        const val DEFAULT_CHUNK_BYTES: Long = 1L * 1024L * 1024L // 1 MB
+        const val DEFAULT_CHUNK_BYTES: Long = 2L * 1024L * 1024L // 2 MB — fewer round-trips on seek & stream
     }
 }

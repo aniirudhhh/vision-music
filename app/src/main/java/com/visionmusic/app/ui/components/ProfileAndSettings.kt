@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,8 +49,12 @@ import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import com.visionmusic.app.BuildConfig
+import com.visionmusic.app.data.AppReleaseInfo
+import com.visionmusic.app.data.AppUpdater
 import com.visionmusic.app.data.AudioStreamExtractor
 import com.visionmusic.app.data.LyricsClient
+import com.visionmusic.app.data.UpdateCheckResult
+import kotlinx.coroutines.launch
 import com.visionmusic.app.player.MusicPlayerHost
 import com.visionmusic.app.player.automix.AutoMixMode
 import com.visionmusic.app.ui.theme.RobotoCondensed
@@ -241,6 +246,8 @@ fun SettingsScreen(
     ytConnected: Boolean,
     ytAccountName: String?,
     onOpenAccountScreen: () -> Unit,
+    onOpenAutoMixSettings: () -> Unit = {},
+    onUpdateAvailable: (AppReleaseInfo) -> Unit = {},
     onRegionChanged: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -251,14 +258,14 @@ fun SettingsScreen(
     var showSleepPicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showVideoQualityPicker by remember { mutableStateOf(false) }
-    var showMixModePicker by remember { mutableStateOf(false) }
-    var showCrossfadePicker by remember { mutableStateOf(false) }
     val currentTheme = VisionThemePreset.fromId(host.themePreset)
     val videoQualities = remember { listOf(360, 480, 720, 1080) }
-    val crossfadeDurations = remember { listOf(3, 4, 5, 6, 8, 10, 12) }
     var streamCacheCount by remember { mutableIntStateOf(AudioStreamExtractor.cachedCount()) }
     var lyricsCacheCount by remember { mutableIntStateOf(LyricsClient.cachedCount()) }
     var imageCacheNote by remember { mutableStateOf("Tap to free memory and disk cache") }
+    var updateStatus by remember { mutableStateOf("Tap to check GitHub releases") }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    val settingsScope = rememberCoroutineScope()
 
     val regions = remember {
         listOf(
@@ -389,21 +396,17 @@ fun SettingsScreen(
                     onCheckedChange = { host.skipSilence = it },
                 )
                 HorizontalDivider(color = palette.borderSubtle)
-                SettingsClickRow(
-                    title = "Song transitions",
-                    subtitle = "${host.autoMixMode.label} — ${host.autoMixMode.subtitle}",
-                    enabled = true,
-                    onClick = { showMixModePicker = true },
-                )
-                if (host.autoMixMode == AutoMixMode.CROSSFADE) {
-                    HorizontalDivider(color = palette.borderSubtle)
-                    SettingsClickRow(
-                        title = "Crossfade duration",
-                        subtitle = "${host.crossfadeSeconds} seconds",
-                        enabled = true,
-                        onClick = { showCrossfadePicker = true },
-                    )
+                val mixSummary = when (host.autoMixMode) {
+                    AutoMixMode.OFF -> "Off"
+                    AutoMixMode.CROSSFADE -> "Crossfade · ${host.crossfadeSeconds}s · Bass ${host.autoMixBassSwapPct}%"
+                    AutoMixMode.AUTO_MIX -> "AutoMix · ${host.crossfadeSeconds}s · Bass ${host.autoMixBassSwapPct}%"
                 }
+                SettingsClickRow(
+                    title = "AutoMix & transitions",
+                    subtitle = mixSummary,
+                    enabled = true,
+                    onClick = onOpenAutoMixSettings,
+                )
                 HorizontalDivider(color = palette.borderSubtle)
                 SettingsClickRow(
                     title = "Sleep timer",
@@ -478,6 +481,13 @@ fun SettingsScreen(
                     checked = host.hapticsEnabled,
                     onCheckedChange = { host.hapticsEnabled = it },
                 )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Keep screen on during video",
+                    subtitle = "Prevent sleep while watching a music video fullscreen",
+                    checked = host.keepScreenOnVideo,
+                    onCheckedChange = { host.keepScreenOnVideo = it },
+                )
             }
 
             SettingsGroup("Storage & cache") {
@@ -532,6 +542,31 @@ fun SettingsScreen(
                 SettingsInfoRow(
                     title = "VISION Music",
                     value = "v${BuildConfig.VERSION_NAME}",
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Check for updates",
+                    subtitle = updateStatus,
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        checkingUpdate = true
+                        updateStatus = "Checking…"
+                        settingsScope.launch {
+                            when (val res = AppUpdater.checkForUpdate()) {
+                                is UpdateCheckResult.Available -> {
+                                    updateStatus = "Update available: ${res.release.tagName}"
+                                    onUpdateAvailable(res.release)
+                                }
+                                UpdateCheckResult.UpToDate -> {
+                                    updateStatus = "You're up to date"
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    updateStatus = "Couldn't check (${res.message})"
+                                }
+                            }
+                            checkingUpdate = false
+                        }
+                    },
                 )
                 HorizontalDivider(color = palette.borderSubtle)
                 SettingsInfoRow(
@@ -601,30 +636,6 @@ fun SettingsScreen(
                 showVideoQualityPicker = false
             },
             onDismiss = { showVideoQualityPicker = false },
-        )
-    }
-
-    if (showMixModePicker) {
-        SettingsOptionSheet(
-            title = "Song transitions",
-            options = AutoMixMode.entries.map { mode -> "${mode.label} · ${mode.subtitle}" to (host.autoMixMode == mode) },
-            onSelect = { index ->
-                host.autoMixMode = AutoMixMode.entries[index]
-                showMixModePicker = false
-            },
-            onDismiss = { showMixModePicker = false },
-        )
-    }
-
-    if (showCrossfadePicker) {
-        SettingsOptionSheet(
-            title = "Crossfade duration",
-            options = crossfadeDurations.map { sec -> "$sec seconds" to (host.crossfadeSeconds == sec) },
-            onSelect = { index ->
-                host.crossfadeSeconds = crossfadeDurations[index]
-                showCrossfadePicker = false
-            },
-            onDismiss = { showCrossfadePicker = false },
         )
     }
 

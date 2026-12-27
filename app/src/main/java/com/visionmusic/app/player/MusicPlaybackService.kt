@@ -5,6 +5,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes as SysAudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -57,6 +60,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -107,7 +111,56 @@ object MusicPlayerEngine {
     private var currentStreamUrl: String = ""
     private var prefetchedNextSongId: String? = null
     private var prefetchedNextStream: ResolvedAudioStream? = null
+    private var stagedSongId: String? = null
+    private var suppressAutoMixAfterSeek: Boolean = false
     private var isAlbumContext: Boolean = false
+
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focus ->
+        when (focus) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> {
+                hasAudioFocus = false
+                if (isMixing) cancelActiveMix()
+                player?.pause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (!isMixing) player?.volume = 0.35f
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (!isMixing) player?.volume = 1f
+            }
+        }
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val ctx = appContext ?: return true
+        val am = audioManager ?: (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).also { audioManager = it }
+        if (hasAudioFocus) return true
+        val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                SysAudioAttributes.Builder()
+                    .setUsage(SysAudioAttributes.USAGE_MEDIA)
+                    .setContentType(SysAudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(focusChangeListener)
+            .build()
+            .also { audioFocusRequest = it }
+        val granted = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = granted
+        return granted
+    }
+
+    private fun abandonAudioFocus() {
+        val req = audioFocusRequest ?: return
+        runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        hasAudioFocus = false
+    }
 
     var isMixing by mutableStateOf(false)
         private set
@@ -320,6 +373,66 @@ object MusicPlayerEngine {
             persistPrefs()
         }
 
+    private var autoMixBassSwapPctState by mutableIntStateOf(75)
+    var autoMixBassSwapPct: Int
+        get() = autoMixBassSwapPctState
+        set(value) {
+            autoMixBassSwapPctState = value.coerceIn(0, 100)
+            persistPrefs()
+        }
+
+    private var autoMixMaxTempoPctState by mutableIntStateOf(7)
+    var autoMixMaxTempoPct: Int
+        get() = autoMixMaxTempoPctState
+        set(value) {
+            autoMixMaxTempoPctState = value.coerceIn(0, 10)
+            persistPrefs()
+        }
+
+    private var autoMixTrimSilenceState by mutableStateOf(true)
+    var autoMixTrimSilence: Boolean
+        get() = autoMixTrimSilenceState
+        set(value) {
+            autoMixTrimSilenceState = value
+            persistPrefs()
+        }
+
+    private var autoMixSkipAlbumsState by mutableStateOf(true)
+    var autoMixSkipAlbums: Boolean
+        get() = autoMixSkipAlbumsState
+        set(value) {
+            autoMixSkipAlbumsState = value
+            persistPrefs()
+        }
+
+    private var autoMixShowIndicatorState by mutableStateOf(true)
+    var autoMixShowIndicator: Boolean
+        get() = autoMixShowIndicatorState
+        set(value) {
+            autoMixShowIndicatorState = value
+            persistPrefs()
+        }
+
+    private var keepScreenOnVideoState by mutableStateOf(true)
+    var keepScreenOnVideo: Boolean
+        get() = keepScreenOnVideoState
+        set(value) {
+            keepScreenOnVideoState = value
+            persistPrefs()
+        }
+
+    fun resetAutoMixDefaults() {
+        autoMixModeState = AutoMixMode.AUTO_MIX
+        crossfadeSecondsState = 6
+        autoMixBassSwapPctState = 75
+        autoMixMaxTempoPctState = 7
+        autoMixTrimSilenceState = true
+        autoMixSkipAlbumsState = true
+        autoMixShowIndicatorState = true
+        startMixMonitorIfNeeded()
+        persistPrefs()
+    }
+
     private fun persistPrefs() {
         MusicLibraryStore.savePrefs(
             PlaybackPrefs(
@@ -343,6 +456,12 @@ object MusicPlayerEngine {
                 playbackSpeed = playbackSpeedState,
                 autoMixMode = autoMixModeState.id,
                 crossfadeSeconds = crossfadeSecondsState,
+                autoMixBassSwapPct = autoMixBassSwapPctState,
+                autoMixMaxTempoPct = autoMixMaxTempoPctState,
+                autoMixTrimSilence = autoMixTrimSilenceState,
+                autoMixSkipAlbums = autoMixSkipAlbumsState,
+                autoMixShowIndicator = autoMixShowIndicatorState,
+                keepScreenOnVideo = keepScreenOnVideoState,
             ),
         )
     }
@@ -392,11 +511,17 @@ object MusicPlayerEngine {
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
-            isPlaying = playing
             if (playing) {
+                isPlaying = true
                 startMixMonitorIfNeeded()
-            } else if (isMixing) {
-                cancelActiveMix()
+            } else {
+                // If outgoing deck naturally reached STATE_ENDED mid-blend, DO NOT cancel AutoMix
+                // or flip isPlaying=false — let incoming deck finish the seamless handoff!
+                val endedMidMix = isMixing && player?.playbackState == Player.STATE_ENDED
+                if (!endedMidMix) {
+                    isPlaying = false
+                    if (isMixing) cancelActiveMix()
+                }
             }
             persistSession()
         }
@@ -415,6 +540,10 @@ object MusicPlayerEngine {
                     isLoading = true
                 }
                 Player.STATE_ENDED -> {
+                    if (isMixing) {
+                        Log.d("VisionAutoMix", "Outgoing deck ended mid-blend; finishing handoff to standby deck")
+                        return
+                    }
                     Log.d(TAG, "Track ended; advancing in engine (repeat=$repeatMode, idx=$currentIndex/${queue.size})")
                     if (sleepAtEndOfTrack) {
                         sleepAtEndOfTrack = false
@@ -507,9 +636,11 @@ object MusicPlayerEngine {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+                /* bufferForPlaybackMs = */ 650,
+                /* bufferForPlaybackAfterRebufferMs = */ 900,
             )
+            // Keep 30s of already-buffered audio so backward seeks are instant (zero re-download)
+            .setBackBuffer(30_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val renderersFactory = object : DefaultRenderersFactory(ctx) {
@@ -620,6 +751,7 @@ object MusicPlayerEngine {
         val updated = filtered.toMutableList().apply { add(insertAt, song) }
         currentIndex = newCurrent
         queue = updated
+        invalidateStagedMix()
         persistSession()
         prefetchNextTrack()
     }
@@ -647,6 +779,7 @@ object MusicPlayerEngine {
         val updated = queue.toMutableList().apply { removeAt(index) }
         if (index < currentIndex) currentIndex -= 1
         queue = updated
+        invalidateStagedMix()
         persistSession()
     }
 
@@ -677,6 +810,12 @@ object MusicPlayerEngine {
         playbackSpeedState = savedPrefs.playbackSpeed
         autoMixModeState = AutoMixMode.fromId(savedPrefs.autoMixMode)
         crossfadeSecondsState = savedPrefs.crossfadeSeconds
+        autoMixBassSwapPctState = savedPrefs.autoMixBassSwapPct
+        autoMixMaxTempoPctState = savedPrefs.autoMixMaxTempoPct
+        autoMixTrimSilenceState = savedPrefs.autoMixTrimSilence
+        autoMixSkipAlbumsState = savedPrefs.autoMixSkipAlbums
+        autoMixShowIndicatorState = savedPrefs.autoMixShowIndicator
+        keepScreenOnVideoState = savedPrefs.keepScreenOnVideo
 
         val savedLikes = MusicLibraryStore.loadLiked()
         if (savedLikes.isNotEmpty()) {
@@ -727,6 +866,7 @@ object MusicPlayerEngine {
         val exo = player ?: return
         if (exo.isPlaying) {
             exo.pause()
+            abandonAudioFocus()
             persistSession()
         } else if (needsStreamResolve || exo.mediaItemCount == 0) {
             val song = currentSong ?: return
@@ -734,9 +874,11 @@ object MusicPlayerEngine {
                 queue = listOf(song)
                 0
             }
+            requestAudioFocus()
             startTrackAt(idx, autoFetchRadio = queue.size <= 1, startPositionMs = positionMs)
         } else {
             appContext?.let(::ensureServiceStarted)
+            requestAudioFocus()
             exo.play()
         }
     }
@@ -831,6 +973,8 @@ object MusicPlayerEngine {
         val item = queue.getOrNull(index) ?: return
 
         cancelActiveMix()
+        suppressAutoMixAfterSeek = false
+        requestAudioFocus()
         flushPreviousWatchtime()
         historyReportJob?.cancel()
 
@@ -841,6 +985,7 @@ object MusicPlayerEngine {
         currentStreamUrl = ""
         prefetchedNextSongId = null
         prefetchedNextStream = null
+        stagedSongId = null
         recentHistory = (listOf(item) + recentHistory.filterNot { it.id == item.id }).take(40)
         MusicLibraryStore.saveHistory(recentHistory)
         errorMsg = null
@@ -1011,15 +1156,77 @@ object MusicPlayerEngine {
                     crossfadeSec = crossfadeSecondsState,
                     repeatMode = repeatMode,
                     isAlbumContext = isAlbumContext,
+                    bassSwapPct = autoMixBassSwapPctState,
+                    maxTempoPct = autoMixMaxTempoPctState,
+                    trimSilence = autoMixTrimSilenceState,
+                    skipAlbums = autoMixSkipAlbumsState,
                 )
                 if (plan.style == MixStyle.NONE) continue
+                if (suppressAutoMixAfterSeek) continue
+
+                val stream = prefetchedNextStream?.takeIf { prefetchedNextSongId == nextSong.id }
+                    ?: continue
+
+                // Pre-stage incoming track muted on standby deck ~10s early so the blend drops with 0ms buffering!
+                if (stagedSongId != nextSong.id && pos >= (plan.triggerAtMs - 10_000L).coerceAtLeast(1_000L)) {
+                    stageStandbyDeck(nextSong, stream, plan)
+                }
+
                 if (pos >= plan.triggerAtMs && (dur - pos) > 1_200L) {
-                    val stream = prefetchedNextStream?.takeIf { prefetchedNextSongId == nextSong.id }
-                        ?: continue
                     performAutoMixTransition(nextIdx, nextSong, stream, plan)
                 }
             }
         }
+    }
+
+    private fun invalidateStagedMix() {
+        if (isMixing) return
+        stagedSongId = null
+        standbyDeck()?.let { standby ->
+            standby.pause()
+            standby.stop()
+            standby.clearMediaItems()
+            standby.volume = 1f
+            standby.setPlaybackSpeed(1f)
+        }
+        standbyDsp()?.resetFlat()
+    }
+
+    private fun stageStandbyDeck(
+        nextSong: SongItem,
+        nextStream: ResolvedAudioStream,
+        plan: MixPlan,
+    ) {
+        val inDeck = standbyDeck() ?: return
+        val inDsp = standbyDsp() ?: return
+        stagedSongId = nextSong.id
+        inDeck.stop()
+        inDeck.clearMediaItems()
+        inDeck.volume = 0f
+        val maxHpDelta = 200f * plan.bassSwapStrength
+        val maxBassCutDb = -16f * plan.bassSwapStrength
+        if (plan.useBassSwap) {
+            inDsp.setFilterTargets(highPassHz = 20f + maxHpDelta, bassGainDb = maxBassCutDb)
+        } else {
+            inDsp.resetFlat()
+        }
+        inDeck.setPlaybackSpeed((playbackSpeedState * plan.inStartSpeed).coerceIn(0.5f, 2.0f))
+        val meta = MediaMetadata.Builder()
+            .setTitle(nextSong.title)
+            .setArtist(com.visionmusic.app.data.cleanArtistLabel(nextSong.artist))
+            .setAlbumTitle(nextSong.album.takeIf { it.isNotBlank() })
+            .setArtworkUri(nextSong.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(nextSong.id)
+            .setUri(nextStream.url)
+            .setMimeType(nextStream.mimeType)
+            .setMediaMetadata(meta)
+            .build()
+        inDeck.setMediaItem(mediaItem)
+        inDeck.prepare()
+        if (plan.inStartMs > 0L) inDeck.seekTo(plan.inStartMs)
+        Log.d("VisionAutoMix", "Pre-staged '${nextSong.title}' at ${plan.inStartMs}ms for zero-latency blend")
     }
 
     private fun performAutoMixTransition(
@@ -1036,88 +1243,96 @@ object MusicPlayerEngine {
         if (isMixing) return
 
         isMixing = true
-        mixStatusLabel = plan.label
+        mixStatusLabel = ""
         mixTransitionJob?.cancel()
         mixTransitionJob = scope.launch {
             val wakeLock = acquireTransitionWakeLock(ctx)
             try {
-                // Stage incoming track muted on standby deck with initial bass duck
-                inDeck.stop()
-                inDeck.clearMediaItems()
-                inDeck.volume = 0f
-                if (plan.useBassSwap) {
-                    inDsp.setFilterTargets(highPassHz = 220f, bassGainDb = -16f)
+                val maxHpDelta = 200f * plan.bassSwapStrength
+                val maxBassCutDb = -16f * plan.bassSwapStrength
+                // Reuse pre-staged standby deck when already prepared for instant beat-locked start
+                if (stagedSongId != nextSong.id || inDeck.mediaItemCount == 0) {
+                    stageStandbyDeck(nextSong, nextStream, plan)
                 } else {
-                    inDsp.resetFlat()
+                    inDeck.volume = 0f
+                    if (plan.useBassSwap) {
+                        inDsp.setFilterTargets(highPassHz = 20f + maxHpDelta, bassGainDb = maxBassCutDb)
+                    } else {
+                        inDsp.resetFlat()
+                    }
+                    inDeck.setPlaybackSpeed((playbackSpeedState * plan.inStartSpeed).coerceIn(0.5f, 2.0f))
                 }
-                val startSpeedIn = (playbackSpeedState * plan.inStartSpeed).coerceIn(0.5f, 2.0f)
-                inDeck.setPlaybackSpeed(startSpeedIn)
-
-                val meta = MediaMetadata.Builder()
-                    .setTitle(nextSong.title)
-                    .setArtist(com.visionmusic.app.data.cleanArtistLabel(nextSong.artist))
-                    .setAlbumTitle(nextSong.album.takeIf { it.isNotBlank() })
-                    .setArtworkUri(nextSong.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
-                    .build()
-                val mediaItem = MediaItem.Builder()
-                    .setMediaId(nextSong.id)
-                    .setUri(nextStream.url)
-                    .setMimeType(nextStream.mimeType)
-                    .setMediaMetadata(meta)
-                    .build()
-                inDeck.setMediaItem(mediaItem)
-                inDeck.prepare()
-                if (plan.inStartMs > 0L) inDeck.seekTo(plan.inStartMs)
 
                 // Wait up to 3.5s for incoming deck to buffer cleanly before starting audible blend
                 var waitedMs = 0L
                 while (inDeck.playbackState != Player.STATE_READY && waitedMs < 3_500L) {
                     delay(80L)
                     waitedMs += 80L
-                    if (!isPlaying || !isMixing) {
+                    val userPaused = !isPlaying && outDeck.playbackState != Player.STATE_ENDED
+                    if (userPaused || !isMixing) {
                         cancelActiveMix()
                         return@launch
                     }
                 }
                 if (inDeck.playbackState != Player.STATE_READY) {
                     Log.w("VisionAutoMix", "Standby deck timed out; falling back to standard advance")
+                    val outEnded = outDeck.playbackState == Player.STATE_ENDED
                     cancelActiveMix()
+                    if (outEnded) advanceAutomatically()
                     return@launch
                 }
 
                 Log.d("VisionAutoMix", "Starting ${plan.style} (${plan.durationMs}ms, ${plan.label}) -> '${nextSong.title}'")
+                val startInPos = inDeck.currentPosition
                 inDeck.play()
 
-                val durationMsFloat = plan.durationMs.coerceAtLeast(800L).toFloat()
+                // Wait briefly for AudioTrack & decoder to actually emit samples before fading outDeck!
+                // Prevents the outgoing song from fading to silence while the incoming track wakes up.
+                var wakeWaitMs = 0L
+                while (wakeWaitMs < 1_500L && (!inDeck.isPlaying || inDeck.currentPosition <= startInPos + 20L)) {
+                    delay(25L)
+                    wakeWaitMs += 25L
+                    if (outDeck.playbackState == Player.STATE_ENDED) break
+                    if (!isPlaying || !isMixing) {
+                        cancelActiveMix()
+                        return@launch
+                    }
+                }
+                mixStatusLabel = plan.label
+
+                val durationMsFloat = plan.durationMs.coerceAtLeast(1_500L).toFloat()
                 val startTime = System.currentTimeMillis()
                 while (true) {
                     val t = ((System.currentTimeMillis() - startTime) / durationMsFloat).coerceIn(0f, 1f)
+                    val outEnded = outDeck.playbackState == Player.STATE_ENDED
 
-                    // Equal-power cos/sin curves prevent loudness dips across the midpoint
-                    val outVol = cos(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
-                    val inVol = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                    // Richer overlap curve (~0.78 / 0.78 at midpoint) so both tracks are unmistakably heard together
+                    val outVol = if (outEnded) 0f else cos(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
+                    val inVol = sin(t * PI * 0.5).coerceAtLeast(0.0).pow(0.72).toFloat().coerceIn(0f, 1f)
                     outDeck.volume = outVol
                     inDeck.volume = inVol
 
                     // Gentle tempo ramp pulling both tracks toward the target BPM then back to 1.0×
                     if (plan.style == MixStyle.BEAT_MATCH_MIX) {
-                        val outSpd = playbackSpeedState * (plan.outStartSpeed + (plan.outEndSpeed - plan.outStartSpeed) * t)
+                        if (!outEnded) {
+                            val outSpd = playbackSpeedState * (plan.outStartSpeed + (plan.outEndSpeed - plan.outStartSpeed) * t)
+                            outDeck.setPlaybackSpeed(outSpd.coerceIn(0.5f, 2.0f))
+                        }
                         val inSpd = playbackSpeedState * (plan.inStartSpeed + (plan.inEndSpeed - plan.inStartSpeed) * t)
-                        outDeck.setPlaybackSpeed(outSpd.coerceIn(0.5f, 2.0f))
                         inDeck.setPlaybackSpeed(inSpd.coerceIn(0.5f, 2.0f))
                     }
 
-                    // Click-free DJ bass-swap centered around t = 0.40..0.62
+                    // Click-free DJ bass-swap scaled by user intensity (centered smoothly at 0.36..0.64)
                     if (plan.useBassSwap) {
-                        val swap = ((t - 0.32f) / 0.34f).coerceIn(0f, 1f)
+                        val swap = ((t - 0.36f) / 0.28f).coerceIn(0f, 1f)
                         val smoothSwap = swap * swap * (3f - 2f * swap)
                         outDsp.setFilterTargets(
-                            highPassHz = 20f + 200f * smoothSwap,
-                            bassGainDb = -16f * smoothSwap,
+                            highPassHz = 20f + maxHpDelta * smoothSwap,
+                            bassGainDb = maxBassCutDb * smoothSwap,
                         )
                         inDsp.setFilterTargets(
-                            highPassHz = 220f - 200f * smoothSwap,
-                            bassGainDb = -16f * (1f - smoothSwap),
+                            highPassHz = 20f + maxHpDelta * (1f - smoothSwap),
+                            bassGainDb = maxBassCutDb * (1f - smoothSwap),
                         )
                     }
 
@@ -1147,6 +1362,8 @@ object MusicPlayerEngine {
                 currentStreamUrl = nextStream.url
                 prefetchedNextSongId = null
                 prefetchedNextStream = null
+                stagedSongId = null
+                suppressAutoMixAfterSeek = false
                 recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
                 MusicLibraryStore.saveHistory(recentHistory)
                 audioQualityLabel = if (nextStream.bitrateKbps > 0) {
@@ -1192,6 +1409,7 @@ object MusicPlayerEngine {
         mixTransitionJob = null
         isMixing = false
         mixStatusLabel = ""
+        stagedSongId = null
         player?.let { active ->
             active.volume = 1f
             active.setPlaybackSpeed(playbackSpeedState)
@@ -1209,7 +1427,12 @@ object MusicPlayerEngine {
 
     fun seekTo(ms: Long) {
         if (isMixing) cancelActiveMix()
-        val target = ms.coerceAtLeast(0L)
+        val realDur = player?.duration?.takeIf { it > 0L } ?: durationMs
+        val maxSeek = if (realDur > 2_500L) realDur - 2_000L else realDur.coerceAtLeast(0L)
+        val target = ms.coerceIn(0L, maxSeek)
+        // If user intentionally taps/scrubs near the end of the track, let them hear the ending
+        // instead of AutoMix immediately hijacking playback into the next song.
+        suppressAutoMixAfterSeek = realDur > 20_000L && target >= (realDur - maxOf(crossfadeSecondsState * 1_000L + 3_000L, 12_000L))
         positionMs = target
         if (!needsStreamResolve) {
             player?.seekTo(target)
@@ -1219,6 +1442,7 @@ object MusicPlayerEngine {
 
     fun toggleShuffle() {
         shuffleEnabled = !shuffleEnabled
+        invalidateStagedMix()
         persistSession()
     }
 
@@ -1228,6 +1452,7 @@ object MusicPlayerEngine {
             MusicRepeatMode.ALL -> MusicRepeatMode.ONE
             MusicRepeatMode.ONE -> MusicRepeatMode.OFF
         }
+        invalidateStagedMix()
         persistSession()
     }
 
@@ -1309,6 +1534,7 @@ object MusicPlayerEngine {
         dspB = null
         player = null
         onActiveDeckSwapped = null
+        abandonAudioFocus()
         isPlaying = false
         isLoading = false
     }

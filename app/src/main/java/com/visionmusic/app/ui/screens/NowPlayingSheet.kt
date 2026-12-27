@@ -63,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -389,6 +390,10 @@ fun NowPlayingScreen(
         // Full-bleed edge-to-edge top video hero banner with a silky GPU-masked backdrop feather
         // (uses the exact same pre-blurred ImageBitmap so there is ZERO hard line and ZERO live blur lag).
         val showHeroVideo = showVideoMode && activePane == 0
+        DisposableEffect(view, showHeroVideo, host.keepScreenOnVideo) {
+            view.keepScreenOn = showHeroVideo && host.keepScreenOnVideo
+            onDispose { view.keepScreenOn = false }
+        }
         AnimatedVisibility(
             visible = showHeroVideo,
             enter = fadeIn(tween(320, easing = FastOutSlowInEasing)),
@@ -1035,7 +1040,7 @@ fun NowPlayingScreen(
                             color = Color.White.copy(alpha = 0.56f),
                         )
                     }
-                    if (host.isMixing && host.mixStatusLabel.isNotBlank()) {
+                    if (host.autoMixShowIndicator && host.isMixing && host.mixStatusLabel.isNotBlank()) {
                         Text(
                             text = host.mixStatusLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -1618,22 +1623,6 @@ private fun QueuePane(
                             text = if (savedFeedback) "Saved" else "Save",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
-                        )
-                    }
-                }
-                if (onClearUpcoming != null && host.queue.size > 1) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-                            .clickable(onClick = onClearUpcoming)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = "Clear",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White.copy(alpha = 0.78f),
                         )
                     }
                 }
