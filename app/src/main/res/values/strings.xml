@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">VISION Music</string>
+    <string name="notification_channel_name">Music playback</string>
+</resources>

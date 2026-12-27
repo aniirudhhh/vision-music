@@ -1,0 +1,851 @@
+package com.visionmusic.app.ui.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
+import com.visionmusic.app.BuildConfig
+import com.visionmusic.app.data.AudioStreamExtractor
+import com.visionmusic.app.data.LyricsClient
+import com.visionmusic.app.player.MusicPlayerHost
+import com.visionmusic.app.player.automix.AutoMixMode
+import com.visionmusic.app.ui.theme.RobotoCondensed
+import com.visionmusic.app.ui.theme.VisionRadius
+import com.visionmusic.app.ui.theme.VisionThemePreset
+import com.visionmusic.app.ui.theme.visionPalette
+
+/**
+ * Separate Profile bottom sheet opened from the top-right avatar on Home.
+ * Keeps Profile clearly distinct from both Library and Settings.
+ */
+@Composable
+fun ProfileSheet(
+    likedCount: Int,
+    historyCount: Int,
+    playlistCount: Int,
+    ytConnected: Boolean,
+    ytAccountName: String?,
+    ytAvatarUrl: String?,
+    ytHandle: String? = null,
+    onManageYouTubeAccount: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    val displayName = when {
+        ytConnected && !ytAccountName.isNullOrBlank() -> ytAccountName
+        ytConnected -> "YouTube Music connected"
+        else -> "Local profile"
+    }
+
+    VisionGlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 22.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onManageYouTubeAccount()
+                    }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.surfaceCard)
+                        .border(0.75.dp, palette.borderStrong, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ytConnected && !ytAvatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = ytAvatarUrl,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = MusicIcons.User,
+                            contentDescription = null,
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = if (ytConnected && !ytHandle.isNullOrBlank()) {
+                            ytHandle
+                        } else {
+                            "$likedCount liked · $historyCount played · $playlistCount playlists"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                }
+                Icon(
+                    imageVector = MusicIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = palette.borderSubtle)
+            Spacer(Modifier.height(4.dp))
+
+            ProfileActionRow(
+                icon = MusicIcons.Library,
+                title = "Your library",
+                subtitle = "Liked songs, playlists, history and downloads",
+                onClick = {
+                    onDismiss()
+                    onOpenLibrary()
+                },
+            )
+            ProfileActionRow(
+                icon = MusicIcons.Settings,
+                title = "Settings",
+                subtitle = "Playback, audio sources, account and about",
+                onClick = {
+                    onDismiss()
+                    onOpenSettings()
+                },
+            )
+            ProfileActionRow(
+                icon = MusicIcons.User,
+                title = if (ytConnected) "Manage YouTube Music account" else "Connect YouTube Music",
+                subtitle = if (ytConnected) "Profile, switch account, history sync or sign out"
+                else "Sync your personalized feed and play history",
+                onClick = {
+                    onDismiss()
+                    onManageYouTubeAccount()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    showChevron: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(VisionRadius.md))
+                .background(palette.surfaceCard),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = palette.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textMuted,
+            )
+        }
+        if (showChevron) {
+            Icon(
+                imageVector = MusicIcons.ChevronRight,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Dedicated full-screen Settings view, cleanly separated from Profile and Library.
+ */
+@Composable
+fun SettingsScreen(
+    host: MusicPlayerHost,
+    ytConnected: Boolean,
+    ytAccountName: String?,
+    onOpenAccountScreen: () -> Unit,
+    onRegionChanged: () -> Unit = {},
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = MaterialTheme.visionPalette
+    val context = LocalContext.current
+    var showRegionPicker by remember { mutableStateOf(false) }
+    var showSleepPicker by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
+    var showVideoQualityPicker by remember { mutableStateOf(false) }
+    var showMixModePicker by remember { mutableStateOf(false) }
+    var showCrossfadePicker by remember { mutableStateOf(false) }
+    val currentTheme = VisionThemePreset.fromId(host.themePreset)
+    val videoQualities = remember { listOf(360, 480, 720, 1080) }
+    val crossfadeDurations = remember { listOf(3, 4, 5, 6, 8, 10, 12) }
+    var streamCacheCount by remember { mutableIntStateOf(AudioStreamExtractor.cachedCount()) }
+    var lyricsCacheCount by remember { mutableIntStateOf(LyricsClient.cachedCount()) }
+    var imageCacheNote by remember { mutableStateOf("Tap to free memory and disk cache") }
+
+    val regions = remember {
+        listOf(
+            "IN" to "India (IN)",
+            "US" to "United States (US)",
+            "GB" to "United Kingdom (GB)",
+            "CA" to "Canada (CA)",
+            "AU" to "Australia (AU)",
+            "JP" to "Japan (JP)",
+            "KR" to "South Korea (KR)",
+            "DE" to "Germany (DE)",
+        )
+    }
+    val currentRegionLabel = regions.firstOrNull { it.first == host.contentRegion }?.second ?: host.contentRegion
+
+    BackHandler(onBack = onBack)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        // Top header with back chevron
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceCard)
+                    .border(0.75.dp, palette.borderDefault, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MusicIcons.Back,
+                    contentDescription = "Back",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontFamily = RobotoCondensed,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = palette.textPrimary,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            SettingsGroup("Account & feed") {
+                SettingsClickRow(
+                    title = when {
+                        ytConnected && !ytAccountName.isNullOrBlank() -> ytAccountName
+                        ytConnected -> "YouTube Music connected"
+                        else -> "YouTube Music account"
+                    },
+                    subtitle = if (ytConnected) "Manage profile, switch account or sign out"
+                    else "Optional — sign in for your personal Home feed",
+                    enabled = true,
+                    onClick = onOpenAccountScreen,
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Sync play history",
+                    subtitle = "Improves Home feed suggestions when signed in",
+                    checked = host.syncHistoryToYouTube,
+                    onCheckedChange = { host.syncHistoryToYouTube = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Content region",
+                    subtitle = currentRegionLabel,
+                    enabled = true,
+                    onClick = { showRegionPicker = true },
+                )
+            }
+
+            SettingsGroup("Audio & playback") {
+                SettingsToggleRow(
+                    title = "Prefer JioSaavn (320 kbps)",
+                    subtitle = "Primary high-quality source with automatic fallback",
+                    checked = host.preferJioSaavn,
+                    onCheckedChange = { host.preferJioSaavn = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Prefer Opus fallback",
+                    subtitle = "Use Opus (itag 251) instead of AAC (itag 140) on YouTube",
+                    checked = host.preferHighQualityOpus,
+                    onCheckedChange = { host.preferHighQualityOpus = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Autoplay radio",
+                    subtitle = "Queue similar tracks automatically when queue ends",
+                    checked = host.autoplayRadio,
+                    onCheckedChange = { host.autoplayRadio = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Resume last song on launch",
+                    subtitle = "Keep your last track ready in the miniplayer",
+                    checked = host.resumeLastSession,
+                    onCheckedChange = { host.resumeLastSession = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Skip silence",
+                    subtitle = "Trim quiet gaps during playback",
+                    checked = host.skipSilence,
+                    onCheckedChange = { host.skipSilence = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Song transitions",
+                    subtitle = "${host.autoMixMode.label} — ${host.autoMixMode.subtitle}",
+                    enabled = true,
+                    onClick = { showMixModePicker = true },
+                )
+                if (host.autoMixMode == AutoMixMode.CROSSFADE) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    SettingsClickRow(
+                        title = "Crossfade duration",
+                        subtitle = "${host.crossfadeSeconds} seconds",
+                        enabled = true,
+                        onClick = { showCrossfadePicker = true },
+                    )
+                }
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Sleep timer",
+                    subtitle = host.sleepTimerSummary(),
+                    enabled = true,
+                    onClick = { showSleepPicker = true },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Music video quality",
+                    subtitle = "Up to ${host.videoQualityMaxHeight}p",
+                    enabled = true,
+                    onClick = { showVideoQualityPicker = true },
+                )
+            }
+
+            SettingsGroup("Lyrics") {
+                SettingsToggleRow(
+                    title = "Auto-scroll synced lyrics",
+                    subtitle = "Follow the active line while playing",
+                    checked = host.autoScrollLyrics,
+                    onCheckedChange = { host.autoScrollLyrics = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Tap line to seek",
+                    subtitle = "Jump playback straight to any synced lyric",
+                    checked = host.tapLyricsToSeek,
+                    onCheckedChange = { host.tapLyricsToSeek = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "YouTube Music lyrics fallback",
+                    subtitle = "Show plain lyrics when LRCLIB has no match",
+                    checked = host.fallbackYouTubeLyrics,
+                    onCheckedChange = { host.fallbackYouTubeLyrics = it },
+                )
+            }
+
+            SettingsGroup("Interface") {
+                SettingsClickRow(
+                    title = "Theme",
+                    subtitle = currentTheme.label,
+                    enabled = true,
+                    onClick = { showThemePicker = true },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Show quality label",
+                    subtitle = "Display source and bitrate under the player scrubber",
+                    checked = host.showQualityLabel,
+                    onCheckedChange = { host.showQualityLabel = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Show total duration",
+                    subtitle = "Display track length instead of remaining time",
+                    checked = host.showTotalDuration,
+                    onCheckedChange = { host.showTotalDuration = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Ambient artwork glow",
+                    subtitle = "Subtle tinted wash in the top-left corner of Home",
+                    checked = host.showHomeGlow,
+                    onCheckedChange = { host.showHomeGlow = it },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsToggleRow(
+                    title = "Haptic feedback",
+                    subtitle = "Subtle vibration on controls and long-press",
+                    checked = host.hapticsEnabled,
+                    onCheckedChange = { host.hapticsEnabled = it },
+                )
+            }
+
+            SettingsGroup("Storage & cache") {
+                SettingsClickRow(
+                    title = "Clear audio stream cache",
+                    subtitle = if (streamCacheCount == 0) "Empty" else "$streamCacheCount cached streams",
+                    enabled = streamCacheCount > 0,
+                    onClick = {
+                        AudioStreamExtractor.clearCache()
+                        streamCacheCount = 0
+                    },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Clear lyrics cache",
+                    subtitle = if (lyricsCacheCount == 0) "Empty" else "$lyricsCacheCount cached tracks",
+                    enabled = lyricsCacheCount > 0,
+                    onClick = {
+                        LyricsClient.clearCache()
+                        lyricsCacheCount = 0
+                    },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Clear image cache",
+                    subtitle = imageCacheNote,
+                    enabled = true,
+                    onClick = {
+                        val loader = SingletonImageLoader.get(context.applicationContext)
+                        loader.memoryCache?.clear()
+                        runCatching { loader.diskCache?.clear() }
+                        imageCacheNote = "Cleared"
+                    },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Clear playback history",
+                    subtitle = if (host.recentHistory.isEmpty()) "Empty" else "${host.recentHistory.size} played tracks",
+                    enabled = host.recentHistory.isNotEmpty(),
+                    onClick = { host.clearHistory() },
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsClickRow(
+                    title = "Clear up next queue",
+                    subtitle = if (host.queue.size <= 1) "No upcoming tracks" else "${host.queue.size - 1} upcoming tracks",
+                    enabled = host.queue.size > 1,
+                    onClick = { host.clearQueue() },
+                )
+            }
+
+            SettingsGroup("About") {
+                SettingsInfoRow(
+                    title = "VISION Music",
+                    value = "v${BuildConfig.VERSION_NAME}",
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsInfoRow(
+                    title = "Sources",
+                    value = "JioSaavn · YouTube Music · LRCLIB",
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                SettingsInfoRow(
+                    title = "Design reference",
+                    value = "BitChord",
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+
+    if (showRegionPicker) {
+        SettingsOptionSheet(
+            title = "Content region",
+            options = regions.map { (code, label) -> label to (host.contentRegion == code) },
+            onSelect = { index ->
+                val picked = regions[index].first
+                if (picked != host.contentRegion) {
+                    host.contentRegion = picked
+                    onRegionChanged()
+                }
+                showRegionPicker = false
+            },
+            onDismiss = { showRegionPicker = false },
+        )
+    }
+
+    if (showSleepPicker) {
+        val timerOptions = listOf(
+            "Off" to (!host.sleepTimerActive),
+            "15 minutes" to false,
+            "30 minutes" to false,
+            "45 minutes" to false,
+            "60 minutes" to false,
+            "End of current track" to false,
+        )
+        SettingsOptionSheet(
+            title = "Sleep timer",
+            options = timerOptions,
+            onSelect = { index ->
+                when (index) {
+                    0 -> host.cancelSleepTimer()
+                    1 -> host.setSleepTimerMinutes(15)
+                    2 -> host.setSleepTimerMinutes(30)
+                    3 -> host.setSleepTimerMinutes(45)
+                    4 -> host.setSleepTimerMinutes(60)
+                    5 -> host.setSleepTimerEndOfTrack()
+                }
+                showSleepPicker = false
+            },
+            onDismiss = { showSleepPicker = false },
+        )
+    }
+
+    if (showVideoQualityPicker) {
+        SettingsOptionSheet(
+            title = "Music video quality",
+            options = videoQualities.map { h -> "${h}p" to (host.videoQualityMaxHeight == h) },
+            onSelect = { index ->
+                host.videoQualityMaxHeight = videoQualities[index]
+                showVideoQualityPicker = false
+            },
+            onDismiss = { showVideoQualityPicker = false },
+        )
+    }
+
+    if (showMixModePicker) {
+        SettingsOptionSheet(
+            title = "Song transitions",
+            options = AutoMixMode.entries.map { mode -> "${mode.label} · ${mode.subtitle}" to (host.autoMixMode == mode) },
+            onSelect = { index ->
+                host.autoMixMode = AutoMixMode.entries[index]
+                showMixModePicker = false
+            },
+            onDismiss = { showMixModePicker = false },
+        )
+    }
+
+    if (showCrossfadePicker) {
+        SettingsOptionSheet(
+            title = "Crossfade duration",
+            options = crossfadeDurations.map { sec -> "$sec seconds" to (host.crossfadeSeconds == sec) },
+            onSelect = { index ->
+                host.crossfadeSeconds = crossfadeDurations[index]
+                showCrossfadePicker = false
+            },
+            onDismiss = { showCrossfadePicker = false },
+        )
+    }
+
+    if (showThemePicker) {
+        VisionGlassSheet(onDismissRequest = { showThemePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Text(
+                    text = "Theme",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                )
+                HorizontalDivider(color = palette.borderSubtle)
+                VisionThemePreset.entries.forEach { preset ->
+                    val selected = preset.id == currentTheme.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                host.themePreset = preset.id
+                                showThemePicker = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(preset.swatch)
+                                .border(
+                                    width = if (selected) 2.dp else 0.75.dp,
+                                    color = if (selected) Color.White else palette.borderStrong,
+                                    shape = CircleShape,
+                                ),
+                        )
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (selected) palette.accent else palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = MusicIcons.Check,
+                                contentDescription = "Selected",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptionSheet(
+    title: String,
+    options: List<Pair<String, Boolean>>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    VisionGlassSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 18.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.textPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+            HorizontalDivider(color = palette.borderSubtle)
+            options.forEachIndexed { idx, (label, selected) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(idx) }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (selected) palette.accent else palette.textPrimary,
+                    )
+                    if (selected) {
+                        Icon(
+                            imageVector = MusicIcons.Check,
+                            contentDescription = "Selected",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    label: String,
+    content: @Composable () -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.textMuted,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(VisionRadius.lg))
+                .background(palette.surfaceCard)
+                .border(0.75.dp, palette.borderSubtle, RoundedCornerShape(VisionRadius.lg)),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.surfaceElevated,
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(
+    title: String,
+    value: String,
+) {
+    val palette = MaterialTheme.visionPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+        Text(value, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+    }
+}
+
+@Composable
+private fun SettingsClickRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = MaterialTheme.visionPalette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) palette.textPrimary else palette.textMuted,
+            )
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+        }
+        Icon(
+            imageVector = MusicIcons.ChevronRight,
+            contentDescription = null,
+            tint = if (enabled) palette.textSecondary else palette.textMuted.copy(alpha = 0.4f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}

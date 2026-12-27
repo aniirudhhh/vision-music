@@ -1,0 +1,1436 @@
+package com.visionmusic.app.player
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.visionmusic.app.MainActivity
+import com.visionmusic.app.R
+import com.visionmusic.app.data.AudioStreamExtractor
+import com.visionmusic.app.data.MusicLibraryStore
+import com.visionmusic.app.data.PlaybackPrefs
+import com.visionmusic.app.data.PlaybackSessionStore
+import com.visionmusic.app.data.ResolvedAudioStream
+import com.visionmusic.app.data.SongItem
+import com.visionmusic.app.data.YouTubeMusicClient
+import com.visionmusic.app.player.automix.AutoMixAudioProcessor
+import com.visionmusic.app.player.automix.AutoMixMode
+import com.visionmusic.app.player.automix.AutoMixPlanner
+import com.visionmusic.app.player.automix.MixPlan
+import com.visionmusic.app.player.automix.MixStyle
+import com.visionmusic.app.player.automix.TrackMixAnalyzer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Process-scoped playback engine that survives Activity recreation, backgrounding,
+ * and screen-off Doze. Owns ExoPlayer, the real playback queue, stream resolution,
+ * next-track prefetch, WakeLock handoffs, and automatic track advancement.
+ */
+object MusicPlayerEngine {
+    private const val TAG = "VisionMusicEngine"
+    private const val TRANSITION_WAKELOCK_MS = 20_000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    var player: ExoPlayer? = null
+        private set
+
+    // Dual-deck AutoMix players & click-free bass-swap DSP processors
+    private var deckA: ExoPlayer? = null
+    private var deckB: ExoPlayer? = null
+    private var dspA: AutoMixAudioProcessor? = null
+    private var dspB: AutoMixAudioProcessor? = null
+    private var activeDeckIndex: Int = 0
+    internal var onActiveDeckSwapped: ((ExoPlayer) -> Unit)? = null
+
+    private fun activeDsp(): AutoMixAudioProcessor? = if (activeDeckIndex == 0) dspA else dspB
+    private fun standbyDeck(): ExoPlayer? = if (activeDeckIndex == 0) deckB else deckA
+    private fun standbyDsp(): AutoMixAudioProcessor? = if (activeDeckIndex == 0) dspB else dspA
+
+    private var playJob: Job? = null
+    private var radioJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var mixMonitorJob: Job? = null
+    private var mixTransitionJob: Job? = null
+    private var historyReportJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var activeTracking: YouTubeMusicClient.PlaybackTracking? = null
+    private var activeCpn: String = ""
+    private var consecutiveFailures = 0
+    private var retriedCurrentSong = false
+    private var needsStreamResolve = false
+    private var restoredFromSession = false
+    private var lastSavedAtMs = 0L
+
+    private var currentStreamUrl: String = ""
+    private var prefetchedNextSongId: String? = null
+    private var prefetchedNextStream: ResolvedAudioStream? = null
+    private var isAlbumContext: Boolean = false
+
+    var isMixing by mutableStateOf(false)
+        private set
+    var mixStatusLabel by mutableStateOf("")
+        private set
+
+    var sleepTimerEndMs by mutableLongStateOf(0L)
+        private set
+    var sleepAtEndOfTrack by mutableStateOf(false)
+        private set
+
+    var currentSong by mutableStateOf<SongItem?>(null)
+        private set
+    var queue by mutableStateOf<List<SongItem>>(emptyList())
+        private set
+    var currentIndex by mutableIntStateOf(-1)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    var isLoading by mutableStateOf(false)
+        private set
+    var errorMsg by mutableStateOf<String?>(null)
+        private set
+    var positionMs by mutableLongStateOf(0L)
+        private set
+    var durationMs by mutableLongStateOf(0L)
+        private set
+    var shuffleEnabled by mutableStateOf(false)
+        private set
+    var repeatMode by mutableStateOf(MusicRepeatMode.OFF)
+        private set
+    var audioQualityLabel by mutableStateOf("")
+        private set
+    var likedIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var remoteLikedIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var likedSongs by mutableStateOf<List<SongItem>>(emptyList())
+        private set
+    var onRemoteLikeChanged: ((videoId: String, song: SongItem?, liked: Boolean) -> Unit)? = null
+    var recentHistory by mutableStateOf<List<SongItem>>(emptyList())
+        private set
+    private var autoplayRadioState by mutableStateOf(true)
+    var autoplayRadio: Boolean
+        get() = autoplayRadioState
+        set(value) {
+            autoplayRadioState = value
+            persistPrefs()
+        }
+
+    private var preferJioSaavnState by mutableStateOf(true)
+    var preferJioSaavn: Boolean
+        get() = preferJioSaavnState
+        set(value) {
+            preferJioSaavnState = value
+            persistPrefs()
+        }
+
+    private var syncHistoryToYouTubeState by mutableStateOf(true)
+    var syncHistoryToYouTube: Boolean
+        get() = syncHistoryToYouTubeState
+        set(value) {
+            syncHistoryToYouTubeState = value
+            persistPrefs()
+        }
+
+    private var preferHighQualityOpusState by mutableStateOf(true)
+    var preferHighQualityOpus: Boolean
+        get() = preferHighQualityOpusState
+        set(value) {
+            preferHighQualityOpusState = value
+            persistPrefs()
+        }
+
+    private var resumeLastSessionState by mutableStateOf(true)
+    var resumeLastSession: Boolean
+        get() = resumeLastSessionState
+        set(value) {
+            resumeLastSessionState = value
+            persistPrefs()
+        }
+
+    private var skipSilenceState by mutableStateOf(false)
+    var skipSilence: Boolean
+        get() = skipSilenceState
+        set(value) {
+            skipSilenceState = value
+            player?.skipSilenceEnabled = value
+            persistPrefs()
+        }
+
+    private var contentRegionState by mutableStateOf("IN")
+    var contentRegion: String
+        get() = contentRegionState
+        set(value) {
+            contentRegionState = value
+            YouTubeMusicClient.regionCode = value
+            persistPrefs()
+        }
+
+    private var autoScrollLyricsState by mutableStateOf(true)
+    var autoScrollLyrics: Boolean
+        get() = autoScrollLyricsState
+        set(value) {
+            autoScrollLyricsState = value
+            persistPrefs()
+        }
+
+    private var tapLyricsToSeekState by mutableStateOf(true)
+    var tapLyricsToSeek: Boolean
+        get() = tapLyricsToSeekState
+        set(value) {
+            tapLyricsToSeekState = value
+            persistPrefs()
+        }
+
+    private var fallbackYouTubeLyricsState by mutableStateOf(true)
+    var fallbackYouTubeLyrics: Boolean
+        get() = fallbackYouTubeLyricsState
+        set(value) {
+            fallbackYouTubeLyricsState = value
+            persistPrefs()
+        }
+
+    private var showQualityLabelState by mutableStateOf(true)
+    var showQualityLabel: Boolean
+        get() = showQualityLabelState
+        set(value) {
+            showQualityLabelState = value
+            persistPrefs()
+        }
+
+    private var showTotalDurationState by mutableStateOf(false)
+    var showTotalDuration: Boolean
+        get() = showTotalDurationState
+        set(value) {
+            showTotalDurationState = value
+            persistPrefs()
+        }
+
+    private var showHomeGlowState by mutableStateOf(true)
+    var showHomeGlow: Boolean
+        get() = showHomeGlowState
+        set(value) {
+            showHomeGlowState = value
+            persistPrefs()
+        }
+
+    private var hapticsEnabledState by mutableStateOf(true)
+    var hapticsEnabled: Boolean
+        get() = hapticsEnabledState
+        set(value) {
+            hapticsEnabledState = value
+            persistPrefs()
+        }
+
+    private var preferVideoModeState by mutableStateOf(false)
+    var preferVideoMode: Boolean
+        get() = preferVideoModeState
+        set(value) {
+            preferVideoModeState = value
+            persistPrefs()
+        }
+
+    private var themePresetState by mutableStateOf("obsidian")
+    var themePreset: String
+        get() = themePresetState
+        set(value) {
+            themePresetState = value
+            persistPrefs()
+        }
+
+    private var videoQualityMaxHeightState by mutableIntStateOf(720)
+    var videoQualityMaxHeight: Int
+        get() = videoQualityMaxHeightState
+        set(value) {
+            videoQualityMaxHeightState = value.coerceIn(360, 1080)
+            persistPrefs()
+        }
+
+    private var playbackSpeedState by mutableStateOf(1.0f)
+    var playbackSpeed: Float
+        get() = playbackSpeedState
+        set(value) {
+            val clamped = value.coerceIn(0.5f, 2.0f)
+            playbackSpeedState = clamped
+            player?.setPlaybackSpeed(clamped)
+            persistPrefs()
+        }
+
+    private var autoMixModeState by mutableStateOf(AutoMixMode.AUTO_MIX)
+    var autoMixMode: AutoMixMode
+        get() = autoMixModeState
+        set(value) {
+            autoMixModeState = value
+            if (value == AutoMixMode.OFF) {
+                cancelActiveMix()
+                mixMonitorJob?.cancel()
+            } else {
+                startMixMonitorIfNeeded()
+            }
+            persistPrefs()
+        }
+
+    private var crossfadeSecondsState by mutableIntStateOf(6)
+    var crossfadeSeconds: Int
+        get() = crossfadeSecondsState
+        set(value) {
+            crossfadeSecondsState = value.coerceIn(2, 12)
+            persistPrefs()
+        }
+
+    private fun persistPrefs() {
+        MusicLibraryStore.savePrefs(
+            PlaybackPrefs(
+                autoplayRadio = autoplayRadioState,
+                preferJioSaavn = preferJioSaavnState,
+                syncHistoryToYouTube = syncHistoryToYouTubeState,
+                preferHighQualityOpus = preferHighQualityOpusState,
+                resumeLastSession = resumeLastSessionState,
+                skipSilence = skipSilenceState,
+                contentRegion = contentRegionState,
+                autoScrollLyrics = autoScrollLyricsState,
+                tapLyricsToSeek = tapLyricsToSeekState,
+                fallbackYouTubeLyrics = fallbackYouTubeLyricsState,
+                showQualityLabel = showQualityLabelState,
+                showTotalDuration = showTotalDurationState,
+                showHomeGlow = showHomeGlowState,
+                hapticsEnabled = hapticsEnabledState,
+                preferVideoMode = preferVideoModeState,
+                themePreset = themePresetState,
+                videoQualityMaxHeight = videoQualityMaxHeightState,
+                playbackSpeed = playbackSpeedState,
+                autoMixMode = autoMixModeState.id,
+                crossfadeSeconds = crossfadeSecondsState,
+            ),
+        )
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        sleepAtEndOfTrack = false
+        if (minutes <= 0) {
+            sleepTimerEndMs = 0L
+            return
+        }
+        val durationMs = minutes * 60_000L
+        sleepTimerEndMs = System.currentTimeMillis() + durationMs
+        sleepTimerJob = scope.launch {
+            delay(durationMs)
+            sleepTimerEndMs = 0L
+            player?.pause()
+            persistSession()
+        }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerEndMs = 0L
+        sleepAtEndOfTrack = true
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerEndMs = 0L
+        sleepAtEndOfTrack = false
+    }
+
+    fun sleepTimerSummary(): String {
+        if (sleepAtEndOfTrack) return "End of track"
+        val rem = sleepTimerEndMs - System.currentTimeMillis()
+        if (rem <= 0L) return "Off"
+        val mins = ((rem + 59_999L) / 60_000L).coerceAtLeast(1L)
+        return "$mins min left"
+    }
+
+    val canSkipPrevious: Boolean
+        get() = currentIndex > 0 || (player?.currentPosition ?: positionMs) > 3_000L || repeatMode == MusicRepeatMode.ALL
+
+    val canSkipNext: Boolean
+        get() = currentIndex + 1 < queue.size || (repeatMode == MusicRepeatMode.ALL && queue.size > 1) || (autoplayRadio && currentSong != null)
+
+    private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(playing: Boolean) {
+            isPlaying = playing
+            if (playing) {
+                startMixMonitorIfNeeded()
+            } else if (isMixing) {
+                cancelActiveMix()
+            }
+            persistSession()
+        }
+
+        override fun onPlaybackStateChanged(state: Int) {
+            when (state) {
+                Player.STATE_READY -> {
+                    isLoading = false
+                    consecutiveFailures = 0
+                    val dur = player?.duration ?: 0L
+                    if (dur > 0L) durationMs = dur
+                    prefetchNextTrack()
+                    startMixMonitorIfNeeded()
+                }
+                Player.STATE_BUFFERING -> {
+                    isLoading = true
+                }
+                Player.STATE_ENDED -> {
+                    Log.d(TAG, "Track ended; advancing in engine (repeat=$repeatMode, idx=$currentIndex/${queue.size})")
+                    if (sleepAtEndOfTrack) {
+                        sleepAtEndOfTrack = false
+                        player?.pause()
+                        persistSession()
+                        return
+                    }
+                    when (repeatMode) {
+                        MusicRepeatMode.ONE -> {
+                            player?.seekTo(0L)
+                            player?.play()
+                        }
+                        else -> advanceAutomatically()
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val failingSong = currentSong
+            Log.w(TAG, "Playback error on ${failingSong?.id}: ${error.errorCodeName} - ${error.message}")
+            isLoading = false
+            // Retry the exact same track ONCE with alternate source/format before skipping!
+            if (failingSong != null && !retriedCurrentSong) {
+                retriedCurrentSong = true
+                AudioStreamExtractor.invalidate(failingSong.id)
+                val altPreferOpus = !preferHighQualityOpus
+                val startPos = positionMs.coerceAtLeast(0L)
+                Log.d(TAG, "Retrying '${failingSong.title}' with alternate YouTube format (preferOpus=$altPreferOpus)")
+                playJob?.cancel()
+                playJob = scope.launch {
+                    isLoading = true
+                    val retryResolved = AudioStreamExtractor.resolveAudio(
+                        videoId = failingSong.id,
+                        title = failingSong.title,
+                        artist = failingSong.artist,
+                        durationSec = failingSong.durationSec,
+                        preferJioSaavn = false,
+                        preferOpus = altPreferOpus,
+                        skipCache = true,
+                    )
+                    if (currentSong?.id != failingSong.id) return@launch
+                    if (retryResolved != null) {
+                        val exo = player ?: return@launch
+                        audioQualityLabel = if (retryResolved.bitrateKbps > 0) {
+                            "${retryResolved.sourceName} · ${retryResolved.bitrateKbps} KBPS"
+                        } else retryResolved.sourceName
+                        val mediaItem = MediaItem.Builder()
+                            .setMediaId(failingSong.id)
+                            .setUri(retryResolved.url)
+                            .setMimeType(retryResolved.mimeType)
+                            .setMediaMetadata(
+                                MediaMetadata.Builder()
+                                    .setTitle(failingSong.title)
+                                    .setArtist(com.visionmusic.app.data.cleanArtistLabel(failingSong.artist))
+                                    .setAlbumTitle(failingSong.album.takeIf { it.isNotBlank() })
+                                    .setArtworkUri(failingSong.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
+                                    .build(),
+                            )
+                            .build()
+                        exo.setMediaItem(mediaItem)
+                        exo.prepare()
+                        if (startPos > 0L) exo.seekTo(startPos)
+                        exo.playWhenReady = true
+                        return@launch
+                    }
+                    isLoading = false
+                    consecutiveFailures += 1
+                    if (consecutiveFailures <= 2) advanceAutomatically() else errorMsg = "Couldn't play this track."
+                }
+                return
+            }
+
+            failingSong?.id?.let { AudioStreamExtractor.invalidate(it) }
+            consecutiveFailures += 1
+            if (consecutiveFailures <= 2) {
+                advanceAutomatically()
+            } else {
+                errorMsg = "Playback failed. Check connection."
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildDeck(ctx: Context, dsp: AutoMixAudioProcessor): ExoPlayer {
+        val okHttpFactory = OkHttpDataSource.Factory(YouTubeMusicClient.mediaHttpClient)
+        val chunkedFactory = ChunkedRangeDataSource.Factory(okHttpFactory)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val renderersFactory = object : DefaultRenderersFactory(ctx) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(dsp))
+                    .build()
+            }
+        }
+        return ExoPlayer.Builder(ctx, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(chunkedFactory))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus = */ false, // Managed manually only by active deck during dual playback
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+            .apply {
+                skipSilenceEnabled = skipSilenceState
+                setPlaybackSpeed(playbackSpeedState)
+            }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun getOrCreatePlayer(context: Context): ExoPlayer {
+        appContext = context.applicationContext
+        PlaybackSessionStore.init(context.applicationContext)
+        MusicLibraryStore.init(context.applicationContext)
+        restoreSessionIfNeeded()
+        player?.let { return it }
+        synchronized(this) {
+            player?.let { return it }
+            val ctx = context.applicationContext
+            val procA = AutoMixAudioProcessor()
+            val procB = AutoMixAudioProcessor()
+            val a = buildDeck(ctx, procA)
+            val b = buildDeck(ctx, procB)
+            dspA = procA
+            dspB = procB
+            deckA = a
+            deckB = b
+            activeDeckIndex = 0
+            a.addListener(listener)
+            player = a
+            return a
+        }
+    }
+
+    private fun ensureServiceStarted(context: Context) {
+        val intent = Intent(context.applicationContext, MusicPlaybackService::class.java)
+        // Media3 MediaSessionService promotes itself to foreground automatically when playback
+        // starts (avoiding ForegroundServiceDidNotStartInTimeException during stream resolution).
+        runCatching { context.applicationContext.startService(intent) }
+    }
+
+    private fun acquireTransitionWakeLock(context: Context): PowerManager.WakeLock? {
+        return runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "visionmusic:track_transition").apply {
+                setReferenceCounted(false)
+                acquire(TRANSITION_WAKELOCK_MS)
+            }
+        }.getOrNull()
+    }
+
+    fun playSong(
+        context: Context,
+        song: SongItem,
+        contextQueue: List<SongItem> = emptyList(),
+        isAlbum: Boolean = false,
+    ) {
+        getOrCreatePlayer(context)
+        isAlbumContext = isAlbum
+        val baseQueue = if (contextQueue.isNotEmpty()) contextQueue else listOf(song)
+        val idx = baseQueue.indexOfFirst { it.id == song.id }.takeIf { it >= 0 } ?: 0
+        queue = baseQueue
+        currentIndex = idx
+        consecutiveFailures = 0
+        startTrackAt(idx, autoFetchRadio = baseQueue.size <= 1)
+    }
+
+    fun playRadio(context: Context, song: SongItem) {
+        getOrCreatePlayer(context)
+        isAlbumContext = false
+        queue = listOf(song)
+        currentIndex = 0
+        consecutiveFailures = 0
+        startTrackAt(0, autoFetchRadio = true)
+    }
+
+    fun playNext(context: Context, song: SongItem) {
+        if (currentSong == null || queue.isEmpty()) {
+            playRadio(context, song)
+            return
+        }
+        val filtered = queue.filterIndexed { i, item -> i == currentIndex || item.id != song.id }
+        val newCurrent = filtered.indexOfFirst { it.id == currentSong?.id }.coerceAtLeast(0)
+        val insertAt = (newCurrent + 1).coerceAtMost(filtered.size)
+        val updated = filtered.toMutableList().apply { add(insertAt, song) }
+        currentIndex = newCurrent
+        queue = updated
+        persistSession()
+        prefetchNextTrack()
+    }
+
+    fun addToQueue(context: Context, song: SongItem) {
+        if (currentSong == null || queue.isEmpty()) {
+            playRadio(context, song)
+            return
+        }
+        if (queue.any { it.id == song.id }) return
+        queue = queue + song
+        persistSession()
+        if (queue.size == currentIndex + 2) prefetchNextTrack()
+    }
+
+    fun playAtIndex(index: Int) {
+        if (index in queue.indices) {
+            consecutiveFailures = 0
+            startTrackAt(index)
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        if (index !in queue.indices || index == currentIndex) return
+        val updated = queue.toMutableList().apply { removeAt(index) }
+        if (index < currentIndex) currentIndex -= 1
+        queue = updated
+        persistSession()
+    }
+
+    private fun restoreSessionIfNeeded() {
+        if (restoredFromSession || currentSong != null) return
+        restoredFromSession = true
+
+        // Restore persisted user preferences, likes, and listening history
+        val savedPrefs = MusicLibraryStore.loadPrefs()
+        autoplayRadioState = savedPrefs.autoplayRadio
+        preferJioSaavnState = savedPrefs.preferJioSaavn
+        syncHistoryToYouTubeState = savedPrefs.syncHistoryToYouTube
+        preferHighQualityOpusState = savedPrefs.preferHighQualityOpus
+        resumeLastSessionState = savedPrefs.resumeLastSession
+        skipSilenceState = savedPrefs.skipSilence
+        contentRegionState = savedPrefs.contentRegion
+        YouTubeMusicClient.regionCode = savedPrefs.contentRegion
+        autoScrollLyricsState = savedPrefs.autoScrollLyrics
+        tapLyricsToSeekState = savedPrefs.tapLyricsToSeek
+        fallbackYouTubeLyricsState = savedPrefs.fallbackYouTubeLyrics
+        showQualityLabelState = savedPrefs.showQualityLabel
+        showTotalDurationState = savedPrefs.showTotalDuration
+        showHomeGlowState = savedPrefs.showHomeGlow
+        hapticsEnabledState = savedPrefs.hapticsEnabled
+        preferVideoModeState = savedPrefs.preferVideoMode
+        themePresetState = savedPrefs.themePreset
+        videoQualityMaxHeightState = savedPrefs.videoQualityMaxHeight
+        playbackSpeedState = savedPrefs.playbackSpeed
+        autoMixModeState = AutoMixMode.fromId(savedPrefs.autoMixMode)
+        crossfadeSecondsState = savedPrefs.crossfadeSeconds
+
+        val savedLikes = MusicLibraryStore.loadLiked()
+        if (savedLikes.isNotEmpty()) {
+            likedSongs = savedLikes
+            likedIds = savedLikes.map { it.id }.toSet()
+        }
+        val savedHistory = MusicLibraryStore.loadHistory()
+        if (savedHistory.isNotEmpty()) {
+            recentHistory = savedHistory
+        }
+
+        if (!resumeLastSessionState) return
+        val saved = PlaybackSessionStore.load() ?: return
+        val restoredQueue = saved.queue.ifEmpty { listOf(saved.song) }
+        val restoredIdx = saved.currentIndex.coerceIn(0, restoredQueue.lastIndex)
+        currentSong = saved.song
+        queue = restoredQueue
+        currentIndex = restoredIdx
+        positionMs = saved.positionMs.coerceAtLeast(0L)
+        durationMs = saved.durationMs.coerceAtLeast(saved.song.durationSec * 1000L)
+        shuffleEnabled = saved.shuffleEnabled
+        repeatMode = runCatching { MusicRepeatMode.valueOf(saved.repeatMode) }.getOrDefault(MusicRepeatMode.OFF)
+        needsStreamResolve = true
+        Log.d(TAG, "Restored last song '${saved.song.title}' at ${positionMs}ms (queue=${restoredQueue.size})")
+    }
+
+    internal fun persistSession() {
+        val song = currentSong ?: return
+        val pos = if (needsStreamResolve) {
+            positionMs
+        } else {
+            player?.currentPosition?.coerceAtLeast(0L) ?: positionMs
+        }
+        val dur = player?.duration?.takeIf { it > 0L } ?: durationMs
+        PlaybackSessionStore.save(
+            song = song,
+            queue = queue,
+            currentIndex = currentIndex,
+            positionMs = pos,
+            durationMs = dur,
+            shuffleEnabled = shuffleEnabled,
+            repeatMode = repeatMode.name,
+        )
+        lastSavedAtMs = System.currentTimeMillis()
+    }
+
+    fun togglePlayback() {
+        val exo = player ?: return
+        if (exo.isPlaying) {
+            exo.pause()
+            persistSession()
+        } else if (needsStreamResolve || exo.mediaItemCount == 0) {
+            val song = currentSong ?: return
+            val idx = currentIndex.takeIf { it in queue.indices } ?: run {
+                queue = listOf(song)
+                0
+            }
+            startTrackAt(idx, autoFetchRadio = queue.size <= 1, startPositionMs = positionMs)
+        } else {
+            appContext?.let(::ensureServiceStarted)
+            exo.play()
+        }
+    }
+
+    private fun resolveNextIndex(): Int? {
+        if (queue.isEmpty()) return null
+        return when {
+            shuffleEnabled && queue.size > 1 -> {
+                var candidate = currentIndex
+                while (candidate == currentIndex) candidate = queue.indices.random()
+                candidate
+            }
+            currentIndex + 1 < queue.size -> currentIndex + 1
+            repeatMode == MusicRepeatMode.ALL && queue.size > 1 -> 0
+            else -> null
+        }
+    }
+
+    private fun advanceAutomatically() {
+        val next = resolveNextIndex()
+        if (next != null) {
+            startTrackAt(next)
+            return
+        }
+        // End of queue with autoplay on: fetch fresh radio tracks in the background even with screen off!
+        val seed = currentSong ?: return
+        if (!autoplayRadio) return
+        val ctx = appContext ?: return
+        val wakeLock = acquireTransitionWakeLock(ctx)
+        playJob?.cancel()
+        playJob = scope.launch {
+            try {
+                isLoading = true
+                val more = YouTubeMusicClient.fetchRadioQueue(seed.id)
+                val existing = queue.map { it.id }.toSet()
+                val fresh = more.filterNot { it.id in existing }
+                if (fresh.isNotEmpty()) {
+                    val startIdx = queue.size
+                    queue = queue + fresh
+                    startTrackAt(startIdx)
+                } else {
+                    isLoading = false
+                }
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            }
+        }
+    }
+
+    fun skipNext() {
+        advanceAutomatically()
+    }
+
+    fun skipPrevious() {
+        val exo = player ?: return
+        if (exo.currentPosition > 3_000L) {
+            exo.seekTo(0L)
+            positionMs = 0L
+            return
+        }
+        if (currentIndex > 0) {
+            consecutiveFailures = 0
+            startTrackAt(currentIndex - 1)
+        } else if (repeatMode == MusicRepeatMode.ALL && queue.size > 1) {
+            consecutiveFailures = 0
+            startTrackAt(queue.lastIndex)
+        } else {
+            exo.seekTo(0L)
+            positionMs = 0L
+        }
+    }
+
+    private fun flushPreviousWatchtime() {
+        val prevTracking = activeTracking ?: return
+        val prevCpn = activeCpn
+        val elapsedSec = ((player?.currentPosition ?: 0L) / 1000L).coerceAtLeast(0L)
+        activeTracking = null
+        if (elapsedSec >= 5L && prevTracking.watchtimeUrl != null && syncHistoryToYouTube) {
+            scope.launch {
+                YouTubeMusicClient.sendTrackingPing(prevTracking.watchtimeUrl, elapsedSec = elapsedSec, cpn = prevCpn)
+            }
+        }
+    }
+
+    private fun startTrackAt(
+        index: Int,
+        autoFetchRadio: Boolean = false,
+        startPositionMs: Long = 0L,
+    ) {
+        val ctx = appContext ?: return
+        val exo = getOrCreatePlayer(ctx)
+        val item = queue.getOrNull(index) ?: return
+
+        cancelActiveMix()
+        flushPreviousWatchtime()
+        historyReportJob?.cancel()
+
+        retriedCurrentSong = false
+        needsStreamResolve = false
+        currentIndex = index
+        currentSong = item
+        currentStreamUrl = ""
+        prefetchedNextSongId = null
+        prefetchedNextStream = null
+        recentHistory = (listOf(item) + recentHistory.filterNot { it.id == item.id }).take(40)
+        MusicLibraryStore.saveHistory(recentHistory)
+        errorMsg = null
+        isLoading = true
+        positionMs = startPositionMs.coerceAtLeast(0L)
+        durationMs = item.durationSec * 1000L
+        persistSession()
+
+        ensureServiceStarted(ctx)
+
+        playJob?.cancel()
+        playJob = scope.launch {
+            val wakeLock = acquireTransitionWakeLock(ctx)
+            try {
+                val resolved = AudioStreamExtractor.resolveAudio(
+                    videoId = item.id,
+                    title = item.title,
+                    artist = item.artist,
+                    durationSec = item.durationSec,
+                    preferJioSaavn = preferJioSaavn,
+                    preferOpus = preferHighQualityOpus,
+                )
+                if (resolved == null) {
+                    if (currentSong?.id == item.id) {
+                        isLoading = false
+                        errorMsg = "Couldn't load audio stream"
+                        if (consecutiveFailures < 2) {
+                            consecutiveFailures += 1
+                            advanceAutomatically()
+                        }
+                    }
+                    return@launch
+                }
+                if (currentSong?.id != item.id) return@launch
+
+                currentStreamUrl = resolved.url
+                audioQualityLabel = if (resolved.bitrateKbps > 0) {
+                    "${resolved.sourceName} · ${resolved.bitrateKbps} KBPS"
+                } else {
+                    resolved.sourceName
+                }
+
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(item.title)
+                    .setArtist(com.visionmusic.app.data.cleanArtistLabel(item.artist))
+                    .setAlbumTitle(item.album.takeIf { it.isNotBlank() })
+                    .setArtworkUri(item.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(item.id)
+                    .setUri(resolved.url)
+                    .setMimeType(resolved.mimeType)
+                    .setMediaMetadata(metadata)
+                    .build()
+
+                exo.setMediaItem(mediaItem)
+                exo.prepare()
+                if (startPositionMs > 0L) {
+                    exo.seekTo(startPositionMs)
+                    positionMs = startPositionMs
+                }
+                exo.playWhenReady = true
+                if (resolved.durationSec > 0L) durationMs = resolved.durationSec * 1000L
+                persistSession()
+
+                // Optional YouTube Music history sync (only when user is signed in & enabled)
+                if (syncHistoryToYouTube && com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
+                    historyReportJob = scope.launch {
+                        delay(5_000L)
+                        if (currentSong?.id != item.id || !isPlaying) return@launch
+                        val tracking = YouTubeMusicClient.fetchPlaybackTracking(item.id) ?: return@launch
+                        if (currentSong?.id != item.id) return@launch
+                        val cpn = UUID.randomUUID().toString().replace("-", "").take(16)
+                        activeTracking = tracking
+                        activeCpn = cpn
+                        YouTubeMusicClient.sendTrackingPing(tracking.playbackUrl, elapsedSec = null, cpn = cpn)
+                        delay(25_000L)
+                        if (currentSong?.id == item.id && tracking.watchtimeUrl != null) {
+                            val sec = ((player?.currentPosition ?: 30_000L) / 1000L).coerceAtLeast(10L)
+                            YouTubeMusicClient.sendTrackingPing(tracking.watchtimeUrl, elapsedSec = sec, cpn = cpn)
+                        }
+                    }
+                }
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            }
+        }
+
+        if (autoplayRadio && (autoFetchRadio || queue.size - index <= 2)) {
+            radioJob?.cancel()
+            radioJob = scope.launch {
+                val more = YouTubeMusicClient.fetchRadioQueue(item.id)
+                if (more.isNotEmpty()) {
+                    val existing = queue.map { it.id }.toSet()
+                    queue = queue + more.filterNot { it.id in existing }
+                    prefetchNextTrack()
+                }
+            }
+        }
+    }
+
+    /** Pre-resolves the next track's stream URL + analyzes intro/outro PCM features for AutoMix. */
+    private fun prefetchNextTrack() {
+        val nextIdx = resolveNextIndex() ?: return
+        val nextSong = queue.getOrNull(nextIdx) ?: return
+        val outSong = currentSong
+        val outUrl = currentStreamUrl
+        val outDur = durationMs
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch {
+            runCatching {
+                val resolved = AudioStreamExtractor.resolveAudio(
+                    videoId = nextSong.id,
+                    title = nextSong.title,
+                    artist = nextSong.artist,
+                    durationSec = nextSong.durationSec,
+                    preferJioSaavn = preferJioSaavn,
+                    preferOpus = preferHighQualityOpus,
+                )
+                if (resolved != null && resolveNextIndex() == nextIdx) {
+                    prefetchedNextSongId = nextSong.id
+                    prefetchedNextStream = resolved
+                    if (autoMixModeState == AutoMixMode.AUTO_MIX) {
+                        if (outSong != null && outUrl.isNotBlank()) {
+                            TrackMixAnalyzer.analyze(
+                                songId = outSong.id,
+                                streamUrl = outUrl,
+                                hintDurationMs = outDur,
+                                analyzeHead = false,
+                                analyzeTail = true,
+                            )
+                        }
+                        TrackMixAnalyzer.analyze(
+                            songId = nextSong.id,
+                            streamUrl = resolved.url,
+                            hintDurationMs = (resolved.durationSec * 1000L).takeIf { it > 0L } ?: (nextSong.durationSec * 1000L),
+                            analyzeHead = true,
+                            analyzeTail = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startMixMonitorIfNeeded() {
+        if (autoMixModeState == AutoMixMode.OFF || sleepAtEndOfTrack) return
+        if (mixMonitorJob?.isActive == true) return
+        mixMonitorJob = scope.launch {
+            while (isPlaying && autoMixModeState != AutoMixMode.OFF) {
+                delay(250L)
+                if (isMixing || sleepAtEndOfTrack || repeatMode == MusicRepeatMode.ONE) continue
+                val exo = player ?: continue
+                val dur = exo.duration.takeIf { it > 0L } ?: durationMs
+                if (dur < 22_000L) continue
+                val pos = exo.currentPosition.coerceAtLeast(0L)
+                val nextIdx = resolveNextIndex() ?: continue
+                val nextSong = queue.getOrNull(nextIdx) ?: continue
+                val outSong = currentSong ?: continue
+
+                val outProfile = TrackMixAnalyzer.peek(outSong.id)
+                val inProfile = TrackMixAnalyzer.peek(nextSong.id)
+                val plan = AutoMixPlanner.plan(
+                    outProfile = outProfile,
+                    inProfile = inProfile,
+                    outDurationMs = dur,
+                    mode = autoMixModeState,
+                    crossfadeSec = crossfadeSecondsState,
+                    repeatMode = repeatMode,
+                    isAlbumContext = isAlbumContext,
+                )
+                if (plan.style == MixStyle.NONE) continue
+                if (pos >= plan.triggerAtMs && (dur - pos) > 1_200L) {
+                    val stream = prefetchedNextStream?.takeIf { prefetchedNextSongId == nextSong.id }
+                        ?: continue
+                    performAutoMixTransition(nextIdx, nextSong, stream, plan)
+                }
+            }
+        }
+    }
+
+    private fun performAutoMixTransition(
+        nextIdx: Int,
+        nextSong: SongItem,
+        nextStream: ResolvedAudioStream,
+        plan: MixPlan,
+    ) {
+        val ctx = appContext ?: return
+        val outDeck = player ?: return
+        val inDeck = standbyDeck() ?: return
+        val outDsp = activeDsp() ?: return
+        val inDsp = standbyDsp() ?: return
+        if (isMixing) return
+
+        isMixing = true
+        mixStatusLabel = plan.label
+        mixTransitionJob?.cancel()
+        mixTransitionJob = scope.launch {
+            val wakeLock = acquireTransitionWakeLock(ctx)
+            try {
+                // Stage incoming track muted on standby deck with initial bass duck
+                inDeck.stop()
+                inDeck.clearMediaItems()
+                inDeck.volume = 0f
+                if (plan.useBassSwap) {
+                    inDsp.setFilterTargets(highPassHz = 220f, bassGainDb = -16f)
+                } else {
+                    inDsp.resetFlat()
+                }
+                val startSpeedIn = (playbackSpeedState * plan.inStartSpeed).coerceIn(0.5f, 2.0f)
+                inDeck.setPlaybackSpeed(startSpeedIn)
+
+                val meta = MediaMetadata.Builder()
+                    .setTitle(nextSong.title)
+                    .setArtist(com.visionmusic.app.data.cleanArtistLabel(nextSong.artist))
+                    .setAlbumTitle(nextSong.album.takeIf { it.isNotBlank() })
+                    .setArtworkUri(nextSong.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(nextSong.id)
+                    .setUri(nextStream.url)
+                    .setMimeType(nextStream.mimeType)
+                    .setMediaMetadata(meta)
+                    .build()
+                inDeck.setMediaItem(mediaItem)
+                inDeck.prepare()
+                if (plan.inStartMs > 0L) inDeck.seekTo(plan.inStartMs)
+
+                // Wait up to 3.5s for incoming deck to buffer cleanly before starting audible blend
+                var waitedMs = 0L
+                while (inDeck.playbackState != Player.STATE_READY && waitedMs < 3_500L) {
+                    delay(80L)
+                    waitedMs += 80L
+                    if (!isPlaying || !isMixing) {
+                        cancelActiveMix()
+                        return@launch
+                    }
+                }
+                if (inDeck.playbackState != Player.STATE_READY) {
+                    Log.w("VisionAutoMix", "Standby deck timed out; falling back to standard advance")
+                    cancelActiveMix()
+                    return@launch
+                }
+
+                Log.d("VisionAutoMix", "Starting ${plan.style} (${plan.durationMs}ms, ${plan.label}) -> '${nextSong.title}'")
+                inDeck.play()
+
+                val durationMsFloat = plan.durationMs.coerceAtLeast(800L).toFloat()
+                val startTime = System.currentTimeMillis()
+                while (true) {
+                    val t = ((System.currentTimeMillis() - startTime) / durationMsFloat).coerceIn(0f, 1f)
+
+                    // Equal-power cos/sin curves prevent loudness dips across the midpoint
+                    val outVol = cos(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                    val inVol = sin(t * PI * 0.5).toFloat().coerceIn(0f, 1f)
+                    outDeck.volume = outVol
+                    inDeck.volume = inVol
+
+                    // Gentle tempo ramp pulling both tracks toward the target BPM then back to 1.0×
+                    if (plan.style == MixStyle.BEAT_MATCH_MIX) {
+                        val outSpd = playbackSpeedState * (plan.outStartSpeed + (plan.outEndSpeed - plan.outStartSpeed) * t)
+                        val inSpd = playbackSpeedState * (plan.inStartSpeed + (plan.inEndSpeed - plan.inStartSpeed) * t)
+                        outDeck.setPlaybackSpeed(outSpd.coerceIn(0.5f, 2.0f))
+                        inDeck.setPlaybackSpeed(inSpd.coerceIn(0.5f, 2.0f))
+                    }
+
+                    // Click-free DJ bass-swap centered around t = 0.40..0.62
+                    if (plan.useBassSwap) {
+                        val swap = ((t - 0.32f) / 0.34f).coerceIn(0f, 1f)
+                        val smoothSwap = swap * swap * (3f - 2f * swap)
+                        outDsp.setFilterTargets(
+                            highPassHz = 20f + 200f * smoothSwap,
+                            bassGainDb = -16f * smoothSwap,
+                        )
+                        inDsp.setFilterTargets(
+                            highPassHz = 220f - 200f * smoothSwap,
+                            bassGainDb = -16f * (1f - smoothSwap),
+                        )
+                    }
+
+                    if (t >= 1f) break
+                    delay(16L)
+                }
+
+                // Atomic deck handoff
+                flushPreviousWatchtime()
+                outDeck.removeListener(listener)
+                activeDeckIndex = 1 - activeDeckIndex
+                player = inDeck
+                inDeck.addListener(listener)
+                inDeck.volume = 1f
+                inDeck.setPlaybackSpeed(playbackSpeedState)
+                inDsp.resetFlat()
+
+                outDeck.pause()
+                outDeck.stop()
+                outDeck.clearMediaItems()
+                outDeck.volume = 1f
+                outDeck.setPlaybackSpeed(1f)
+                outDsp.resetFlat()
+
+                currentIndex = nextIdx
+                currentSong = nextSong
+                currentStreamUrl = nextStream.url
+                prefetchedNextSongId = null
+                prefetchedNextStream = null
+                recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
+                MusicLibraryStore.saveHistory(recentHistory)
+                audioQualityLabel = if (nextStream.bitrateKbps > 0) {
+                    "${nextStream.sourceName} · ${nextStream.bitrateKbps} KBPS"
+                } else nextStream.sourceName
+                positionMs = inDeck.currentPosition.coerceAtLeast(0L)
+                durationMs = inDeck.duration.takeIf { it > 0L } ?: (nextStream.durationSec * 1000L).coerceAtLeast(nextSong.durationSec * 1000L)
+                isLoading = false
+                isPlaying = inDeck.isPlaying
+                onActiveDeckSwapped?.invoke(inDeck)
+                persistSession()
+                prefetchNextTrack()
+                startMixMonitorIfNeeded()
+
+                if (syncHistoryToYouTube && com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
+                    historyReportJob?.cancel()
+                    historyReportJob = scope.launch {
+                        delay(5_000L)
+                        if (currentSong?.id != nextSong.id || !isPlaying) return@launch
+                        val tracking = YouTubeMusicClient.fetchPlaybackTracking(nextSong.id) ?: return@launch
+                        if (currentSong?.id != nextSong.id) return@launch
+                        val cpn = UUID.randomUUID().toString().replace("-", "").take(16)
+                        activeTracking = tracking
+                        activeCpn = cpn
+                        YouTubeMusicClient.sendTrackingPing(tracking.playbackUrl, elapsedSec = null, cpn = cpn)
+                        delay(25_000L)
+                        if (currentSong?.id == nextSong.id && tracking.watchtimeUrl != null) {
+                            val sec = ((player?.currentPosition ?: 30_000L) / 1000L).coerceAtLeast(10L)
+                            YouTubeMusicClient.sendTrackingPing(tracking.watchtimeUrl, elapsedSec = sec, cpn = cpn)
+                        }
+                    }
+                }
+            } finally {
+                isMixing = false
+                mixStatusLabel = ""
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            }
+        }
+    }
+
+    internal fun cancelActiveMix() {
+        mixTransitionJob?.cancel()
+        mixTransitionJob = null
+        isMixing = false
+        mixStatusLabel = ""
+        player?.let { active ->
+            active.volume = 1f
+            active.setPlaybackSpeed(playbackSpeedState)
+        }
+        activeDsp()?.resetFlat()
+        standbyDeck()?.let { standby ->
+            standby.pause()
+            standby.stop()
+            standby.clearMediaItems()
+            standby.volume = 1f
+            standby.setPlaybackSpeed(1f)
+        }
+        standbyDsp()?.resetFlat()
+    }
+
+    fun seekTo(ms: Long) {
+        if (isMixing) cancelActiveMix()
+        val target = ms.coerceAtLeast(0L)
+        positionMs = target
+        if (!needsStreamResolve) {
+            player?.seekTo(target)
+        }
+        persistSession()
+    }
+
+    fun toggleShuffle() {
+        shuffleEnabled = !shuffleEnabled
+        persistSession()
+    }
+
+    fun cycleRepeat() {
+        repeatMode = when (repeatMode) {
+            MusicRepeatMode.OFF -> MusicRepeatMode.ALL
+            MusicRepeatMode.ALL -> MusicRepeatMode.ONE
+            MusicRepeatMode.ONE -> MusicRepeatMode.OFF
+        }
+        persistSession()
+    }
+
+    fun updateRemoteLikedIds(ids: Set<String>) {
+        remoteLikedIds = ids
+    }
+
+    fun toggleLike(songId: String, song: SongItem? = null) {
+        val target = song
+            ?: currentSong?.takeIf { it.id == songId }
+            ?: queue.firstOrNull { it.id == songId }
+            ?: recentHistory.firstOrNull { it.id == songId }
+            ?: likedSongs.firstOrNull { it.id == songId }
+        val currentlyLiked = isLiked(songId)
+        val nowLiked = !currentlyLiked
+        if (currentlyLiked) {
+            likedIds = likedIds - songId
+            remoteLikedIds = remoteLikedIds - songId
+            likedSongs = likedSongs.filterNot { it.id == songId }
+        } else {
+            likedIds = likedIds + songId
+            if (com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
+                remoteLikedIds = remoteLikedIds + songId
+            }
+            if (target != null) likedSongs = listOf(target) + likedSongs.filterNot { it.id == songId }
+        }
+        MusicLibraryStore.saveLiked(likedSongs)
+        onRemoteLikeChanged?.invoke(songId, target, nowLiked)
+        if (com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
+            scope.launch {
+                val ok = YouTubeMusicClient.setSongLikeStatus(songId, nowLiked)
+                if (!ok) {
+                    Log.w(TAG, "YouTube Music like sync failed for $songId (liked=$nowLiked)")
+                }
+            }
+        }
+    }
+
+    fun clearHistory() {
+        recentHistory = emptyList()
+        MusicLibraryStore.saveHistory(emptyList())
+    }
+
+    fun clearQueue() {
+        val current = currentSong
+        queue = if (current != null) listOf(current) else emptyList()
+        currentIndex = if (current != null) 0 else -1
+        persistSession()
+    }
+
+    fun isLiked(songId: String): Boolean = songId in likedIds || songId in remoteLikedIds
+
+    fun refreshProgress() {
+        val exo = player ?: return
+        if (needsStreamResolve || exo.mediaItemCount == 0) return
+        positionMs = exo.currentPosition.coerceAtLeast(0L)
+        if (exo.duration > 0L) durationMs = exo.duration
+        if (exo.isPlaying && System.currentTimeMillis() - lastSavedAtMs >= 5_000L) {
+            persistSession()
+        }
+    }
+
+    fun release() {
+        persistSession()
+        cancelActiveMix()
+        mixMonitorJob?.cancel()
+        sleepTimerJob?.cancel()
+        playJob?.cancel()
+        radioJob?.cancel()
+        prefetchJob?.cancel()
+        historyReportJob?.cancel()
+        deckA?.removeListener(listener)
+        deckB?.removeListener(listener)
+        deckA?.release()
+        deckB?.release()
+        deckA = null
+        deckB = null
+        dspA = null
+        dspB = null
+        player = null
+        onActiveDeckSwapped = null
+        isPlaying = false
+        isLoading = false
+    }
+}
+
+/**
+ * Foreground Media3 MediaSessionService with:
+ * - Proper monochrome notification icon & notification channel
+ * - Lockscreen / shade / Bluetooth / earbuds controls wired directly to MusicPlayerEngine's queue
+ * - Survives app backgrounding, screen off, and Recents swipe while music is actively playing
+ */
+@OptIn(UnstableApi::class)
+class MusicPlaybackService : MediaSessionService() {
+    private var mediaSession: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+
+        val exo = MusicPlayerEngine.getOrCreatePlayer(this)
+
+        fun wrapSessionPlayer(target: ExoPlayer): Player = object : ForwardingPlayer(target) {
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands().buildUpon()
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                return when (command) {
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    -> MusicPlayerEngine.canSkipNext
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    -> MusicPlayerEngine.canSkipPrevious
+                    else -> super.isCommandAvailable(command)
+                }
+            }
+
+            override fun hasNextMediaItem(): Boolean = MusicPlayerEngine.canSkipNext
+            override fun hasPreviousMediaItem(): Boolean = MusicPlayerEngine.canSkipPrevious
+
+            override fun seekToNext() = MusicPlayerEngine.skipNext()
+            override fun seekToNextMediaItem() = MusicPlayerEngine.skipNext()
+            override fun seekToPrevious() = MusicPlayerEngine.skipPrevious()
+            override fun seekToPreviousMediaItem() = MusicPlayerEngine.skipPrevious()
+        }
+
+        val sessionPlayer = wrapSessionPlayer(exo)
+        MusicPlayerEngine.onActiveDeckSwapped = { newDeck ->
+            mediaSession?.player = wrapSessionPlayer(newDeck)
+        }
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(CHANNEL_ID)
+            .setChannelName(R.string.app_name)
+            .build()
+            .apply {
+                setSmallIcon(R.drawable.ic_stat_vision)
+            }
+        setMediaNotificationProvider(notificationProvider)
+
+        val launchIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(launchIntent)
+            .build()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val existing = manager.getNotificationChannel(CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Music playback",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Now playing controls and album art"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Save current song & position first, then stop both decks and dismiss notification
+        // cleanly when the user swipes the app away from Recents.
+        MusicPlayerEngine.persistSession()
+        MusicPlayerEngine.cancelActiveMix()
+        MusicPlayerEngine.player?.pause()
+        MusicPlayerEngine.player?.stop()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        mediaSession?.release()
+        mediaSession = null
+        MusicPlayerEngine.release()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "vision_music_playback"
+    }
+}

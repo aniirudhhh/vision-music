@@ -1,0 +1,180 @@
+package com.visionmusic.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class SavedLocalPlaylist(
+    val id: String,
+    val name: String,
+    val tracks: List<SongItem> = emptyList(),
+)
+
+data class PlaybackPrefs(
+    val autoplayRadio: Boolean = true,
+    val preferJioSaavn: Boolean = true,
+    val syncHistoryToYouTube: Boolean = true,
+    val preferHighQualityOpus: Boolean = true,
+    val resumeLastSession: Boolean = true,
+    val skipSilence: Boolean = false,
+    val contentRegion: String = "IN",
+    val autoScrollLyrics: Boolean = true,
+    val tapLyricsToSeek: Boolean = true,
+    val fallbackYouTubeLyrics: Boolean = true,
+    val showQualityLabel: Boolean = true,
+    val showTotalDuration: Boolean = false,
+    val showHomeGlow: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val preferVideoMode: Boolean = false,
+    val themePreset: String = "obsidian",
+    val videoQualityMaxHeight: Int = 720,
+    val playbackSpeed: Float = 1.0f,
+    val autoMixMode: String = "auto_mix",
+    val crossfadeSeconds: Int = 6,
+)
+
+/**
+ * Lightweight on-device persistence for liked songs, listening history, local playlists,
+ * and categorized Settings preferences so user state survives closing or clearing from Recents.
+ */
+object MusicLibraryStore {
+    private const val PREFS_NAME = "vision_music_library"
+    private const val KEY_LIKED = "liked_songs_v1"
+    private const val KEY_HISTORY = "recent_history_v1"
+    private const val KEY_PLAYLISTS = "local_playlists_v1"
+    private const val KEY_AUTOPLAY = "pref_autoplay_radio"
+    private const val KEY_JIOSAAVN = "pref_jiosaavn"
+    private const val KEY_SYNC_HISTORY = "pref_sync_history"
+    private const val KEY_OPUS = "pref_opus_fallback"
+    private const val KEY_RESUME = "pref_resume_last_session"
+    private const val KEY_SKIP_SILENCE = "pref_skip_silence"
+    private const val KEY_REGION = "pref_content_region"
+    private const val KEY_LYRICS_SCROLL = "pref_lyrics_auto_scroll"
+    private const val KEY_LYRICS_SEEK = "pref_lyrics_tap_seek"
+    private const val KEY_LYRICS_YT_FALLBACK = "pref_lyrics_yt_fallback"
+    private const val KEY_QUALITY_LABEL = "pref_show_quality_label"
+    private const val KEY_TOTAL_DUR = "pref_show_total_duration"
+    private const val KEY_HOME_GLOW = "pref_show_home_glow"
+    private const val KEY_HAPTICS = "pref_haptics_enabled"
+    private const val KEY_VIDEO_MODE = "pref_video_mode"
+    private const val KEY_THEME_PRESET = "pref_theme_preset"
+    private const val KEY_VIDEO_QUALITY = "pref_video_quality_max_height"
+    private const val KEY_PLAYBACK_SPEED = "pref_playback_speed"
+    private const val KEY_AUTOMIX_MODE = "pref_automix_mode"
+    private const val KEY_CROSSFADE_SEC = "pref_crossfade_sec"
+    private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
+    private const val MAX_HISTORY = 40
+    private const val MAX_RECENT_SEARCHES = 10
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private var prefs: SharedPreferences? = null
+
+    fun init(context: Context) {
+        if (prefs == null) {
+            prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }
+    }
+
+    fun saveLiked(songs: List<SongItem>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_LIKED, json.encodeToString(songs)).apply()
+        }
+    }
+
+    fun loadLiked(): List<SongItem> {
+        val raw = prefs?.getString(KEY_LIKED, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SongItem>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun saveHistory(songs: List<SongItem>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_HISTORY, json.encodeToString(songs.take(MAX_HISTORY))).apply()
+        }
+    }
+
+    fun loadHistory(): List<SongItem> {
+        val raw = prefs?.getString(KEY_HISTORY, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SongItem>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun savePlaylists(playlists: List<SavedLocalPlaylist>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_PLAYLISTS, json.encodeToString(playlists)).apply()
+        }
+    }
+
+    fun loadPlaylists(): List<SavedLocalPlaylist> {
+        val raw = prefs?.getString(KEY_PLAYLISTS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SavedLocalPlaylist>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun savePrefs(values: PlaybackPrefs) {
+        val sp = prefs ?: return
+        sp.edit()
+            .putBoolean(KEY_AUTOPLAY, values.autoplayRadio)
+            .putBoolean(KEY_JIOSAAVN, values.preferJioSaavn)
+            .putBoolean(KEY_SYNC_HISTORY, values.syncHistoryToYouTube)
+            .putBoolean(KEY_OPUS, values.preferHighQualityOpus)
+            .putBoolean(KEY_RESUME, values.resumeLastSession)
+            .putBoolean(KEY_SKIP_SILENCE, values.skipSilence)
+            .putString(KEY_REGION, values.contentRegion)
+            .putBoolean(KEY_LYRICS_SCROLL, values.autoScrollLyrics)
+            .putBoolean(KEY_LYRICS_SEEK, values.tapLyricsToSeek)
+            .putBoolean(KEY_LYRICS_YT_FALLBACK, values.fallbackYouTubeLyrics)
+            .putBoolean(KEY_QUALITY_LABEL, values.showQualityLabel)
+            .putBoolean(KEY_TOTAL_DUR, values.showTotalDuration)
+            .putBoolean(KEY_HOME_GLOW, values.showHomeGlow)
+            .putBoolean(KEY_HAPTICS, values.hapticsEnabled)
+            .putBoolean(KEY_VIDEO_MODE, values.preferVideoMode)
+            .putString(KEY_THEME_PRESET, values.themePreset)
+            .putInt(KEY_VIDEO_QUALITY, values.videoQualityMaxHeight)
+            .putFloat(KEY_PLAYBACK_SPEED, values.playbackSpeed)
+            .putString(KEY_AUTOMIX_MODE, values.autoMixMode)
+            .putInt(KEY_CROSSFADE_SEC, values.crossfadeSeconds)
+            .apply()
+    }
+
+    fun loadPrefs(): PlaybackPrefs {
+        val sp = prefs ?: return PlaybackPrefs()
+        return PlaybackPrefs(
+            autoplayRadio = sp.getBoolean(KEY_AUTOPLAY, true),
+            preferJioSaavn = sp.getBoolean(KEY_JIOSAAVN, true),
+            syncHistoryToYouTube = sp.getBoolean(KEY_SYNC_HISTORY, true),
+            preferHighQualityOpus = sp.getBoolean(KEY_OPUS, true),
+            resumeLastSession = sp.getBoolean(KEY_RESUME, true),
+            skipSilence = sp.getBoolean(KEY_SKIP_SILENCE, false),
+            contentRegion = sp.getString(KEY_REGION, "IN")?.takeIf { it.isNotBlank() } ?: "IN",
+            autoScrollLyrics = sp.getBoolean(KEY_LYRICS_SCROLL, true),
+            tapLyricsToSeek = sp.getBoolean(KEY_LYRICS_SEEK, true),
+            fallbackYouTubeLyrics = sp.getBoolean(KEY_LYRICS_YT_FALLBACK, true),
+            showQualityLabel = sp.getBoolean(KEY_QUALITY_LABEL, true),
+            showTotalDuration = sp.getBoolean(KEY_TOTAL_DUR, false),
+            showHomeGlow = sp.getBoolean(KEY_HOME_GLOW, true),
+            hapticsEnabled = sp.getBoolean(KEY_HAPTICS, true),
+            preferVideoMode = sp.getBoolean(KEY_VIDEO_MODE, false),
+            themePreset = sp.getString(KEY_THEME_PRESET, "obsidian")?.takeIf { it.isNotBlank() } ?: "obsidian",
+            videoQualityMaxHeight = sp.getInt(KEY_VIDEO_QUALITY, 720).coerceIn(360, 1080),
+            playbackSpeed = sp.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
+            autoMixMode = sp.getString(KEY_AUTOMIX_MODE, "auto_mix")?.takeIf { it.isNotBlank() } ?: "auto_mix",
+            crossfadeSeconds = sp.getInt(KEY_CROSSFADE_SEC, 6).coerceIn(2, 12),
+        )
+    }
+
+    fun saveRecentSearches(queries: List<String>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_RECENT_SEARCHES, json.encodeToString(queries.take(MAX_RECENT_SEARCHES))).apply()
+        }
+    }
+
+    fun loadRecentSearches(): List<String> {
+        val raw = prefs?.getString(KEY_RECENT_SEARCHES, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+}
