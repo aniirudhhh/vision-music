@@ -1098,16 +1098,47 @@ fun NowPlayingScreen(
                         )
                     }
                     if (host.autoMixShowIndicator && host.isMixing && host.mixStatusLabel.isNotBlank()) {
-                        Text(
-                            text = host.mixStatusLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.7.sp,
-                            ),
-                            color = palette.accent,
+                        val isAiLocked = host.mixIsNeuralAligned
+                        Row(
                             modifier = Modifier.align(Alignment.Center),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isAiLocked) 5.dp else 4.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isAiLocked) palette.accent else Color.White.copy(alpha = 0.6f)),
+                            )
+                            if (isAiLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(palette.accent.copy(alpha = 0.18f))
+                                        .border(0.5.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = "AI",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp,
+                                        ),
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = host.mixStatusLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.7.sp,
+                                ),
+                                color = if (isAiLocked) palette.accent else Color.White.copy(alpha = 0.78f),
+                            )
+                        }
                     } else if (host.showQualityLabel && (host.audioQualityLabel.isNotBlank() || host.isLoading)) {
                         Text(
                             text = if (host.isLoading && host.audioQualityLabel.isBlank()) "LOADING…" else host.audioQualityLabel,
@@ -1655,6 +1686,7 @@ private fun QueuePane(
                 ) {
                     Text(
                         text = when {
+                            host.isMixing && host.mixIsNeuralAligned -> "AI Mixing"
                             host.isMixing -> "Mixing"
                             host.autoMixMode == com.visionmusic.app.player.automix.AutoMixMode.CROSSFADE -> "Fade"
                             mixOn -> "AutoMix"

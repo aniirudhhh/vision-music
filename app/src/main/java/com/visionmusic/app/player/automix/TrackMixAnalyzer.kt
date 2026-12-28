@@ -44,6 +44,8 @@ data class TrackMixProfile(
     val vocalFrameRate: Float = 0f,
     val usedOnnxBeat: Boolean = false,
     val usedOnnxVocals: Boolean = false,
+    val hasHead: Boolean = false,
+    val hasTail: Boolean = false,
 )
 
 /**
@@ -123,8 +125,11 @@ object TrackMixAnalyzer {
         analyzeHead: Boolean = true,
         analyzeTail: Boolean = true,
     ): TrackMixProfile? {
-        cache.get(songId)?.let { return it }
-        if (streamUrl.isBlank()) return null
+        val existing = cache.get(songId)
+        val needHead = analyzeHead && existing?.hasHead != true
+        val needTail = analyzeTail && existing?.hasTail != true
+        if (!needHead && !needTail && existing != null) return existing
+        if (streamUrl.isBlank()) return existing
 
         val runBeatOnnx = useOnnxModels && AutoMixModels.isReady(AutoMixModels.BEAT)
         val runVocalOnnx = useOnnxModels && AutoMixModels.isReady(AutoMixModels.VOCALS)
@@ -135,7 +140,7 @@ object TrackMixAnalyzer {
             withTimeoutOrNull(timeoutMs) {
                 runCatching {
                     val headers = headersForStream(streamUrl)
-                    val head = if (analyzeHead) {
+                    val head = if (needHead) {
                         extractWindowFeatures(
                             url = streamUrl,
                             headers = headers,
@@ -145,9 +150,9 @@ object TrackMixAnalyzer {
                         )
                     } else null
 
-                    val durMs = max(hintDurationMs, head?.durationMs ?: 0L)
+                    val durMs = max(max(hintDurationMs, existing?.durationMs ?: 0L), head?.durationMs ?: 0L)
                     val tailStart = (durMs - TAIL_WINDOW_MS).coerceAtLeast(0L)
-                    val tail = if (analyzeTail && durMs > 12_000L) {
+                    val tail = if (needTail && durMs > 12_000L) {
                         extractWindowFeatures(
                             url = streamUrl,
                             headers = headers,
@@ -155,9 +160,9 @@ object TrackMixAnalyzer {
                             windowMs = TAIL_WINDOW_MS,
                             captureStereoPcm = capturePcm,
                         )
-                    } else head
+                    } else null
 
-                    if (head == null && tail == null) return@runCatching null
+                    if (head == null && tail == null) return@runCatching existing
                     val finalDur = max(durMs, max(head?.durationMs ?: 0L, tail?.durationMs ?: 0L))
 
                     // Optional ONNX beat/downbeat pass
@@ -165,8 +170,7 @@ object TrackMixAnalyzer {
                         OnnxBeatTracker.track(head.monoPcm, head.sampleRate, offsetMs = 0L)
                     } else null
                     val tailGrid = if (runBeatOnnx && tail?.monoPcm != null) {
-                        val base = if (tail === head) 0L else tailStart
-                        OnnxBeatTracker.track(tail.monoPcm, tail.sampleRate, offsetMs = base)
+                        OnnxBeatTracker.track(tail.monoPcm, tail.sampleRate, offsetMs = tailStart)
                     } else null
 
                     // Optional ONNX vocal presence mask pass
@@ -174,68 +178,86 @@ object TrackMixAnalyzer {
                         OnnxVocalTracker.track(head.leftPcm, head.rightPcm, head.sampleRate)
                     } else null
                     val tailVocals = if (runVocalOnnx && tail?.leftPcm != null && tail.rightPcm != null) {
-                        if (tail === head) headVocals
-                        else OnnxVocalTracker.track(tail.leftPcm, tail.rightPcm, tail.sampleRate)
+                        OnnxVocalTracker.track(tail.leftPcm, tail.rightPcm, tail.sampleRate)
                     } else null
-
-                    val cueIn = head?.let { detectCueInMs(it.rmsEnvelope) } ?: 0L
-                    val cueOut = if (tail != null && finalDur > 15_000L) {
-                        val relOut = detectCueOutMs(tail.rmsEnvelope)
-                        val safeFloor = max(finalDur - 14_000L, finalDur * 85 / 100)
-                        (tailStart + relOut).coerceIn(safeFloor.coerceAtMost(finalDur), finalDur)
-                    } else {
-                        finalDur
-                    }
 
                     val useHeadGrid = headGrid != null && headGrid.confidence >= 0.40f
                     val useTailGrid = tailGrid != null && tailGrid.confidence >= 0.40f
 
+                    val mergedCueIn = if (head != null) detectCueInMs(head.rmsEnvelope) else existing?.cueInMs ?: 0L
+                    val mergedCueOut = if (tail != null && finalDur > 15_000L) {
+                        val relOut = detectCueOutMs(tail.rmsEnvelope)
+                        val safeFloor = max(finalDur - 14_000L, finalDur * 85 / 100)
+                        (tailStart + relOut).coerceIn(safeFloor.coerceAtMost(finalDur), finalDur)
+                    } else {
+                        existing?.cueOutMs?.takeIf { it > 0L } ?: finalDur
+                    }
+
                     val profile = TrackMixProfile(
                         songId = songId,
                         durationMs = finalDur,
-                        cueInMs = cueIn,
-                        cueOutMs = cueOut,
-                        headBpm = if (useHeadGrid) headGrid!!.bpm else head?.bpm ?: tail?.bpm ?: 0f,
-                        headConfidence = if (useHeadGrid) headGrid!!.confidence else head?.beatConfidence ?: 0f,
-                        headBeatPhaseMs = if (useHeadGrid) {
-                            headGrid!!.downbeatsMs.firstOrNull() ?: headGrid.beatsMs.firstOrNull() ?: 0L
-                        } else {
-                            head?.beatPhaseMs ?: 0L
+                        cueInMs = mergedCueIn,
+                        cueOutMs = mergedCueOut,
+                        headBpm = when {
+                            useHeadGrid -> headGrid.bpm
+                            head != null -> head.bpm
+                            else -> existing?.headBpm ?: 0f
                         },
-                        tailBpm = if (useTailGrid) tailGrid!!.bpm else tail?.bpm ?: head?.bpm ?: 0f,
-                        tailConfidence = if (useTailGrid) tailGrid!!.confidence else tail?.beatConfidence ?: 0f,
-                        tailBeatPhaseMs = if (useTailGrid) {
-                            tailGrid!!.downbeatsMs.lastOrNull() ?: tailGrid.beatsMs.lastOrNull() ?: 0L
-                        } else if (tail != null) {
-                            tailStart + tail.beatPhaseMs
-                        } else 0L,
-                        headChroma = head?.chroma ?: FloatArray(12),
-                        tailChroma = tail?.chroma ?: FloatArray(12),
-                        headEnergy = head?.avgEnergy ?: 0.5f,
-                        tailEnergy = tail?.avgEnergy ?: 0.5f,
-                        headBeatsMs = if (useHeadGrid) headGrid!!.beatsMs else LongArray(0),
-                        headDownbeatsMs = if (useHeadGrid) headGrid!!.downbeatsMs else LongArray(0),
-                        tailBeatsMs = if (useTailGrid) tailGrid!!.beatsMs else LongArray(0),
-                        tailDownbeatsMs = if (useTailGrid) tailGrid!!.downbeatsMs else LongArray(0),
-                        headVocalCurve = headVocals?.values ?: FloatArray(0),
-                        tailVocalCurve = tailVocals?.values ?: FloatArray(0),
-                        tailWindowStartMs = if (tail === head) 0L else tailStart,
-                        vocalFrameRate = tailVocals?.frameRate ?: headVocals?.frameRate ?: 0f,
-                        usedOnnxBeat = useHeadGrid || useTailGrid,
-                        usedOnnxVocals = headVocals != null || tailVocals != null,
+                        headConfidence = when {
+                            useHeadGrid -> headGrid.confidence
+                            head != null -> head.beatConfidence
+                            else -> existing?.headConfidence ?: 0f
+                        },
+                        headBeatPhaseMs = when {
+                            useHeadGrid -> headGrid.downbeatsMs.firstOrNull() ?: headGrid.beatsMs.firstOrNull() ?: 0L
+                            head != null -> head.beatPhaseMs
+                            else -> existing?.headBeatPhaseMs ?: 0L
+                        },
+                        tailBpm = when {
+                            useTailGrid -> tailGrid.bpm
+                            tail != null -> tail.bpm
+                            else -> existing?.tailBpm ?: 0f
+                        },
+                        tailConfidence = when {
+                            useTailGrid -> tailGrid.confidence
+                            tail != null -> tail.beatConfidence
+                            else -> existing?.tailConfidence ?: 0f
+                        },
+                        tailBeatPhaseMs = when {
+                            useTailGrid -> tailGrid.downbeatsMs.lastOrNull() ?: tailGrid.beatsMs.lastOrNull() ?: 0L
+                            tail != null -> tailStart + tail.beatPhaseMs
+                            else -> existing?.tailBeatPhaseMs ?: 0L
+                        },
+                        headChroma = head?.chroma ?: existing?.headChroma ?: FloatArray(12),
+                        tailChroma = tail?.chroma ?: existing?.tailChroma ?: FloatArray(12),
+                        headEnergy = head?.avgEnergy ?: existing?.headEnergy ?: 0.5f,
+                        tailEnergy = tail?.avgEnergy ?: existing?.tailEnergy ?: 0.5f,
+                        headBeatsMs = if (useHeadGrid) headGrid.beatsMs else existing?.headBeatsMs ?: LongArray(0),
+                        headDownbeatsMs = if (useHeadGrid) headGrid.downbeatsMs else existing?.headDownbeatsMs ?: LongArray(0),
+                        tailBeatsMs = if (useTailGrid) tailGrid.beatsMs else existing?.tailBeatsMs ?: LongArray(0),
+                        tailDownbeatsMs = if (useTailGrid) tailGrid.downbeatsMs else existing?.tailDownbeatsMs ?: LongArray(0),
+                        headVocalCurve = headVocals?.values ?: existing?.headVocalCurve ?: FloatArray(0),
+                        tailVocalCurve = tailVocals?.values ?: existing?.tailVocalCurve ?: FloatArray(0),
+                        tailWindowStartMs = if (tail != null) tailStart else existing?.tailWindowStartMs ?: 0L,
+                        vocalFrameRate = tailVocals?.frameRate ?: headVocals?.frameRate ?: existing?.vocalFrameRate ?: 0f,
+                        usedOnnxBeat = useHeadGrid || useTailGrid || existing?.usedOnnxBeat == true,
+                        usedOnnxVocals = headVocals != null || tailVocals != null || existing?.usedOnnxVocals == true,
+                        hasHead = head != null || existing?.hasHead == true,
+                        hasTail = tail != null || existing?.hasTail == true,
                     )
                     cache.put(songId, profile)
                     Log.d(
                         TAG,
-                        "Analyzed $songId dur=${finalDur}ms cue=${cueIn}..${cueOut}ms " +
+                        "Analyzed $songId dur=${finalDur}ms cue=${mergedCueIn}..${mergedCueOut}ms " +
                             "headBpm=${"%.1f".format(profile.headBpm)}(${"%.2f".format(profile.headConfidence)}) " +
                             "tailBpm=${"%.1f".format(profile.tailBpm)}(${"%.2f".format(profile.tailConfidence)}) " +
-                            "onnxBeat=${profile.usedOnnxBeat} onnxVocal=${profile.usedOnnxVocals}",
+                            "onnxBeat=${profile.usedOnnxBeat} onnxVocal=${profile.usedOnnxVocals} " +
+                            "has=${if (profile.hasHead) "H" else "-"}${if (profile.hasTail) "T" else "-"}",
                     )
                     profile
                 }.onFailure {
                     Log.w(TAG, "Analysis skipped for $songId: ${it.message}")
-                }.getOrNull()
+                }.getOrNull() ?: existing
             }
         }
     }

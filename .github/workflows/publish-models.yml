@@ -1,0 +1,75 @@
+name: Publish AutoMix ONNX Models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-models:
+    name: Verify & Upload ONNX Models
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download & verify model weights
+        run: |
+          mkdir -p models
+
+          download_and_verify() {
+            local file="$1"
+            local expected_bytes="$2"
+            local expected_sha="$3"
+            local url="$4"
+
+            echo "Downloading $file ..."
+            curl -fSL --retry 3 --retry-delay 2 "$url" -o "models/$file"
+
+            local actual_bytes
+            actual_bytes="$(wc -c < "models/$file" | tr -d '[:space:]')"
+            if [ "$actual_bytes" != "$expected_bytes" ]; then
+              echo "ERROR: $file byte count mismatch ($actual_bytes != $expected_bytes)"
+              exit 1
+            fi
+
+            local actual_sha
+            actual_sha="$(sha256sum "models/$file" | awk '{print $1}')"
+            if [ "$actual_sha" != "$expected_sha" ]; then
+              echo "ERROR: $file SHA-256 mismatch ($actual_sha != $expected_sha)"
+              exit 1
+            fi
+
+            echo "VERIFIED: $file ($actual_bytes bytes, sha256 $actual_sha)"
+          }
+
+          download_and_verify \
+            "beat_this_final0_q8.onnx" \
+            "23138816" \
+            "7801f9c1adfd5ff193f37ececa3320bf1fda1ddee2bf7de341cea4c25ffd0acd" \
+            "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_beat_this_final0_q8.onnx"
+
+          download_and_verify \
+            "vocals_umxhq_int8.onnx" \
+            "9054206" \
+            "a2be987b55a29bc149d3a6ae99b08175d81f85ee292a8ea21f96c3a473bc94cb" \
+            "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_vocals_umxhq_int8.onnx"
+
+      - name: Publish permanent models-v1 release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: models-v1
+          name: AutoMix ONNX Models (v1)
+          make_latest: "false"
+          prerelease: false
+          body: |
+            Optional on-demand on-device AutoMix weights downloaded from **Settings → AutoMix & transitions**.
+            This release contains no APK and is ignored by the in-app app updater.
+
+            - `beat_this_final0_q8.onnx` — Beat This! (MIT), 23,138,816 bytes
+            - `vocals_umxhq_int8.onnx` — open-unmix vocals (MIT), 9,054,206 bytes
+          files: |
+            models/beat_this_final0_q8.onnx
+            models/vocals_umxhq_int8.onnx

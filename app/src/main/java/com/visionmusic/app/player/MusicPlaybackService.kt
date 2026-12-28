@@ -168,6 +168,8 @@ object MusicPlayerEngine {
         private set
     var mixStatusLabel by mutableStateOf("")
         private set
+    var mixIsNeuralAligned by mutableStateOf(false)
+        private set
 
     var sleepTimerEndMs by mutableLongStateOf(0L)
         private set
@@ -1425,6 +1427,7 @@ object MusicPlayerEngine {
         isMixing = true
         activeMixTargetSongId = nextSong.id
         mixStatusLabel = ""
+        mixIsNeuralAligned = false
         mixTransitionJob?.cancel()
         mixTransitionJob = scope.launch {
             val wakeLock = acquireTransitionWakeLock(ctx)
@@ -1480,6 +1483,7 @@ object MusicPlayerEngine {
                     }
                 }
                 mixStatusLabel = plan.label
+                mixIsNeuralAligned = plan.neuralAligned
 
                 val durationMsFloat = plan.durationMs.coerceAtLeast(1_500L).toFloat()
                 val startTime = System.currentTimeMillis()
@@ -1631,6 +1635,7 @@ object MusicPlayerEngine {
                 isMixing = false
                 activeMixTargetSongId = null
                 mixStatusLabel = ""
+                mixIsNeuralAligned = false
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
         }
@@ -1642,6 +1647,7 @@ object MusicPlayerEngine {
         isMixing = false
         activeMixTargetSongId = null
         mixStatusLabel = ""
+        mixIsNeuralAligned = false
         stagedSongId = null
         player?.let { active ->
             active.volume = 1f

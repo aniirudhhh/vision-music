@@ -217,16 +217,45 @@ object AutoMixPlanner {
             }
         }
 
-        // Fallback when analysis is unavailable/disabled: equal-power + customizable bass-swap + silence trim
+        // Fallback when BPMs are too far apart or one half is unavailable:
+        // still anchor to neural downbeats & vocal-free bars whenever models succeeded!
         val fallbackMs = (crossfadeSec.coerceIn(2, 12) * 1_000L).coerceAtMost(cueOut / 3)
+        val hasNeuralOutFallback = outProfile?.tailDownbeatsMs?.isNotEmpty() == true
+        val hasNeuralInFallback = inProfile?.headDownbeatsMs?.isNotEmpty() == true
+        val desiredFallbackTrigger = (cueOut - fallbackMs).coerceAtLeast(5_000L)
+        val fallbackTrigger = if (hasNeuralOutFallback && outProfile != null) {
+            pickBestOutAnchor(
+                candidates = outProfile.tailDownbeatsMs,
+                targetMs = desiredFallbackTrigger,
+                cueOutMs = cueOut,
+                vocalCurve = outProfile.tailVocalCurve,
+                windowStartMs = outProfile.tailWindowStartMs,
+                vocalFps = outProfile.vocalFrameRate,
+            )
+        } else desiredFallbackTrigger
+        val fallbackInStart = if (hasNeuralInFallback && inProfile != null) {
+            pickBestInAnchor(
+                candidates = inProfile.headDownbeatsMs,
+                cueInMs = cueIn,
+                vocalCurve = inProfile.headVocalCurve,
+                vocalFps = inProfile.vocalFrameRate,
+            )
+        } else cueIn
+        val neuralFallback = hasNeuralOutFallback || hasNeuralInFallback ||
+            outProfile?.usedOnnxVocals == true || inProfile?.usedOnnxVocals == true
+        val effectiveFallbackDur = if (hasNeuralOutFallback) {
+            (cueOut - fallbackTrigger).coerceIn(3_200L, fallbackMs.coerceAtLeast(5_000L))
+        } else fallbackMs
+
         return MixPlan(
             style = MixStyle.EQUAL_POWER,
-            triggerAtMs = (cueOut - fallbackMs).coerceAtLeast(5_000L),
-            durationMs = fallbackMs,
-            inStartMs = cueIn,
+            triggerAtMs = fallbackTrigger,
+            durationMs = effectiveFallbackDur,
+            inStartMs = fallbackInStart,
             useBassSwap = useBass,
             bassSwapStrength = bassStrength,
             label = "AUTOMIX",
+            neuralAligned = neuralFallback,
         )
     }
 

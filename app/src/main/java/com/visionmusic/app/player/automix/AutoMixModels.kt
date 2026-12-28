@@ -34,12 +34,15 @@ object AutoMixModels {
     private const val TAG = "VisionAutoMixModels"
     private const val DIR_NAME = "automix_models"
 
+    private const val OWN_MODELS_BASE =
+        "https://github.com/aniirudhhh/vision-music/releases/download/models-v1/"
+
     data class ModelSpec(
         val fileName: String,
         val displayName: String,
         val bytes: Long,
         val sha256: String,
-        val downloadUrl: String,
+        val urls: List<String>,
     )
 
     val BEAT = ModelSpec(
@@ -47,7 +50,10 @@ object AutoMixModels {
         displayName = "Beat & downbeat model",
         bytes = 23_138_816L,
         sha256 = "7801f9c1adfd5ff193f37ececa3320bf1fda1ddee2bf7de341cea4c25ffd0acd",
-        downloadUrl = "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_beat_this_final0_q8.onnx",
+        urls = listOf(
+            "${OWN_MODELS_BASE}beat_this_final0_q8.onnx",
+            "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_beat_this_final0_q8.onnx",
+        ),
     )
 
     val VOCALS = ModelSpec(
@@ -55,7 +61,10 @@ object AutoMixModels {
         displayName = "Vocal presence model",
         bytes = 9_054_206L,
         sha256 = "a2be987b55a29bc149d3a6ae99b08175d81f85ee292a8ea21f96c3a473bc94cb",
-        downloadUrl = "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_vocals_umxhq_int8.onnx",
+        urls = listOf(
+            "${OWN_MODELS_BASE}vocals_umxhq_int8.onnx",
+            "https://github.com/TeamBitChord/BitChord/releases/latest/download/model_vocals_umxhq_int8.onnx",
+        ),
     )
 
     val ALL: List<ModelSpec> = listOf(BEAT, VOCALS)
@@ -225,56 +234,70 @@ object AutoMixModels {
         val target = fileFor(spec) ?: throw IOException("Storage unavailable")
         target.parentFile?.mkdirs()
         val part = File(target.parentFile, "${spec.fileName}.part")
-        if (part.exists()) part.delete()
+        var lastError: IOException? = null
 
-        val req = Request.Builder()
-            .url(spec.downloadUrl)
-            .header("User-Agent", "VISION-Music/Android")
-            .build()
+        for (url in spec.urls) {
+            if (part.exists()) part.delete()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "VISION-Music/Android")
+                .build()
 
-        httpClient.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Server returned HTTP ${response.code}")
-            }
-            val body = response.body ?: throw IOException("Empty response body")
-            val digest = MessageDigest.getInstance("SHA-256")
-            var readTotal = 0L
-            var lastReport = 0L
+            try {
+                httpClient.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IOException("HTTP ${response.code} from mirror")
+                    }
+                    val body = response.body
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var readTotal = 0L
+                    var lastReport = 0L
 
-            body.byteStream().use { input ->
-                part.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        digest.update(buf, 0, n)
-                        readTotal += n
-                        if (readTotal > spec.bytes) {
-                            throw IOException("Unexpected file size for ${spec.fileName}")
-                        }
-                        if (readTotal - lastReport >= 192 * 1024) {
-                            lastReport = readTotal
-                            onProgress(readTotal)
+                    body.byteStream().use { input ->
+                        part.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                readTotal += n
+                                if (readTotal > spec.bytes) {
+                                    throw IOException("Unexpected file size for ${spec.fileName}")
+                                }
+                                if (readTotal - lastReport >= 192 * 1024) {
+                                    lastReport = readTotal
+                                    onProgress(readTotal)
+                                }
+                            }
                         }
                     }
+
+                    val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (readTotal != spec.bytes || !shaHex.equals(spec.sha256, ignoreCase = true)) {
+                        part.delete()
+                        throw IOException("Checksum mismatch for ${spec.displayName}")
+                    }
                 }
-            }
 
-            val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
-            if (readTotal != spec.bytes || !shaHex.equals(spec.sha256, ignoreCase = true)) {
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.delete()
+                    throw IOException("Could not save ${spec.displayName}")
+                }
+                onProgress(spec.bytes)
+                return
+            } catch (e: CancellationException) {
                 part.delete()
-                throw IOException("Checksum mismatch for ${spec.displayName}")
+                throw e
+            } catch (e: IOException) {
+                part.delete()
+                lastError = e
+                Log.w(TAG, "Model mirror failed ($url): ${e.message}")
             }
         }
-
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) {
-            part.delete()
-            throw IOException("Could not save ${spec.displayName}")
-        }
-        onProgress(spec.bytes)
+        throw lastError ?: IOException("Download failed for ${spec.displayName}")
     }
 
     fun formatMb(bytes: Long): String = "%.1f MB".format(bytes / (1024.0 * 1024.0))

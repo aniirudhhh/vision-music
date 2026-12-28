@@ -220,7 +220,7 @@ fun AutoMixSettingsScreen(
                 HorizontalDivider(color = palette.borderSubtle)
                 MixToggleRow(
                     title = "Show blend indicator",
-                    subtitle = "Display MIXING · BPM badge while blending",
+                    subtitle = "Display live BPM & AI downbeat lock badge while blending",
                     checked = host.autoMixShowIndicator,
                     enabled = controlsEnabled,
                     onCheckedChange = { host.autoMixShowIndicator = it },

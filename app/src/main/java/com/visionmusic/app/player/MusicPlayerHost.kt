@@ -196,6 +196,7 @@ class MusicPlayerHost(
 
     val isMixing: Boolean get() = MusicPlayerEngine.isMixing
     val mixStatusLabel: String get() = MusicPlayerEngine.mixStatusLabel
+    val mixIsNeuralAligned: Boolean get() = MusicPlayerEngine.mixIsNeuralAligned
 
     fun setRemoteLikedIds(ids: Set<String>) = MusicPlayerEngine.updateRemoteLikedIds(ids)
 
