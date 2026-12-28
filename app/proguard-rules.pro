@@ -25,5 +25,13 @@
 -dontwarn org.openjsse.**
 -keep class androidx.media3.session.** { *; }
 -dontwarn androidx.media3.**
+# WorkManager creates its generated Room database & workers via reflection under R8
+-keep class androidx.work.impl.WorkDatabase_Impl { public <init>(); }
+-keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+-dontwarn androidx.work.**
+# ONNX Runtime JNI bridge for optional downloadable AutoMix beat/vocal models
+-keep class ai.onnxruntime.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
+-dontwarn ai.onnxruntime.**
 -dontwarn coil3.**
 -dontwarn dev.chrisbanes.haze.**

@@ -44,8 +44,9 @@ fun ShimmerBlock(
 
 @Composable
 fun rememberSkeletonBrush(): Brush {
-    val base = MaterialTheme.visionPalette.surfaceCard
-    val highlight = lerp(base, Color.White, 0.065f)
+    val palette = MaterialTheme.visionPalette
+    val base = if (palette.isLight) Color(0xFFE7E8EC) else palette.surfaceCard
+    val highlight = if (palette.isLight) Color(0xFFF5F6F8) else lerp(base, Color.White, 0.065f)
     val transition = rememberInfiniteTransition(label = "music_skeleton")
     val shift by transition.animateFloat(
         initialValue = 0f,

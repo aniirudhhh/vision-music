@@ -258,8 +258,9 @@ object MusicPlayerEngine {
     var contentRegion: String
         get() = contentRegionState
         set(value) {
-            contentRegionState = value
-            YouTubeMusicClient.regionCode = value
+            val normalized = value.trim().uppercase().ifBlank { "IN" }
+            contentRegionState = normalized
+            YouTubeMusicClient.onRegionChanged(normalized)
             persistPrefs()
         }
 
@@ -423,11 +424,95 @@ object MusicPlayerEngine {
             persistPrefs()
         }
 
+    private var autoMixUseOnnxState by mutableStateOf(true)
+    var autoMixUseOnnx: Boolean
+        get() = autoMixUseOnnxState
+        set(value) {
+            autoMixUseOnnxState = value
+            TrackMixAnalyzer.useOnnxModels = value
+            TrackMixAnalyzer.clearCache()
+            persistPrefs()
+        }
+
+    private var autoMixOnnxWifiOnlyState by mutableStateOf(true)
+    var autoMixOnnxWifiOnly: Boolean
+        get() = autoMixOnnxWifiOnlyState
+        set(value) {
+            autoMixOnnxWifiOnlyState = value
+            persistPrefs()
+        }
+
     private var keepScreenOnVideoState by mutableStateOf(true)
     var keepScreenOnVideo: Boolean
         get() = keepScreenOnVideoState
         set(value) {
             keepScreenOnVideoState = value
+            persistPrefs()
+        }
+
+    private var downloadStorageModeState by mutableStateOf("in_app")
+    var downloadStorageMode: String
+        get() = downloadStorageModeState
+        set(value) {
+            downloadStorageModeState = value
+            persistPrefs()
+        }
+
+    private var autoDownloadEnabledState by mutableStateOf(false)
+    var autoDownloadEnabled: Boolean
+        get() = autoDownloadEnabledState
+        set(value) {
+            autoDownloadEnabledState = value
+            persistPrefs()
+            appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.syncSchedule(it) }
+            if (value) appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.enqueueDeferredSync(it) }
+        }
+
+    private var autoDownloadWifiOnlyState by mutableStateOf(true)
+    var autoDownloadWifiOnly: Boolean
+        get() = autoDownloadWifiOnlyState
+        set(value) {
+            autoDownloadWifiOnlyState = value
+            persistPrefs()
+            appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.syncSchedule(it) }
+        }
+
+    private var autoDownloadLikedState by mutableStateOf(true)
+    var autoDownloadLiked: Boolean
+        get() = autoDownloadLikedState
+        set(value) {
+            autoDownloadLikedState = value
+            persistPrefs()
+            if (value && autoDownloadEnabledState) {
+                appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.enqueueDeferredSync(it) }
+            }
+        }
+
+    private var autoDownloadPlayedState by mutableStateOf(false)
+    var autoDownloadPlayed: Boolean
+        get() = autoDownloadPlayedState
+        set(value) {
+            autoDownloadPlayedState = value
+            persistPrefs()
+            if (value && autoDownloadEnabledState) {
+                appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.enqueueDeferredSync(it) }
+            }
+        }
+
+    private var autoDownloadChargingOnlyState by mutableStateOf(false)
+    var autoDownloadChargingOnly: Boolean
+        get() = autoDownloadChargingOnlyState
+        set(value) {
+            autoDownloadChargingOnlyState = value
+            persistPrefs()
+            appContext?.let { com.visionmusic.app.data.SmartDownloadScheduler.syncSchedule(it) }
+        }
+
+    private var autoDownloadMaxCountState by mutableStateOf(50)
+    var autoDownloadMaxCount: Int
+        get() = autoDownloadMaxCountState
+        set(value) {
+            autoDownloadMaxCountState = value.coerceAtLeast(0)
             persistPrefs()
         }
 
@@ -440,6 +525,10 @@ object MusicPlayerEngine {
         autoMixSkipAlbumsState = true
         autoMixShowIndicatorState = true
         autoMixEchoOutState = true
+        autoMixUseOnnxState = true
+        autoMixOnnxWifiOnlyState = true
+        TrackMixAnalyzer.useOnnxModels = true
+        TrackMixAnalyzer.clearCache()
         startMixMonitorIfNeeded()
         persistPrefs()
     }
@@ -473,7 +562,16 @@ object MusicPlayerEngine {
                 autoMixSkipAlbums = autoMixSkipAlbumsState,
                 autoMixShowIndicator = autoMixShowIndicatorState,
                 autoMixEchoOut = autoMixEchoOutState,
+                autoMixUseOnnx = autoMixUseOnnxState,
+                autoMixOnnxWifiOnly = autoMixOnnxWifiOnlyState,
                 keepScreenOnVideo = keepScreenOnVideoState,
+                downloadStorageMode = downloadStorageModeState,
+                autoDownloadEnabled = autoDownloadEnabledState,
+                autoDownloadWifiOnly = autoDownloadWifiOnlyState,
+                autoDownloadLiked = autoDownloadLikedState,
+                autoDownloadPlayed = autoDownloadPlayedState,
+                autoDownloadChargingOnly = autoDownloadChargingOnlyState,
+                autoDownloadMaxCount = autoDownloadMaxCountState,
             ),
         )
     }
@@ -556,6 +654,7 @@ object MusicPlayerEngine {
             when (state) {
                 Player.STATE_READY -> {
                     isLoading = false
+                    errorMsg = null
                     consecutiveFailures = 0
                     val dur = player?.duration ?: 0L
                     if (dur > 0L) durationMs = dur
@@ -603,6 +702,10 @@ object MusicPlayerEngine {
                 playJob?.cancel()
                 playJob = scope.launch {
                     isLoading = true
+                    errorMsg = null
+                    // Brief pause so Wi-Fi/cellular radios waking from Doze can re-establish routes.
+                    delay(600L)
+                    if (currentSong?.id != failingSong.id) return@launch
                     val retryResolved = AudioStreamExtractor.resolveAudio(
                         videoId = failingSong.id,
                         title = failingSong.title,
@@ -848,7 +951,17 @@ object MusicPlayerEngine {
         autoMixSkipAlbumsState = savedPrefs.autoMixSkipAlbums
         autoMixShowIndicatorState = savedPrefs.autoMixShowIndicator
         autoMixEchoOutState = savedPrefs.autoMixEchoOut
+        autoMixUseOnnxState = savedPrefs.autoMixUseOnnx
+        autoMixOnnxWifiOnlyState = savedPrefs.autoMixOnnxWifiOnly
+        TrackMixAnalyzer.useOnnxModels = savedPrefs.autoMixUseOnnx
         keepScreenOnVideoState = savedPrefs.keepScreenOnVideo
+        downloadStorageModeState = savedPrefs.downloadStorageMode
+        autoDownloadEnabledState = savedPrefs.autoDownloadEnabled
+        autoDownloadWifiOnlyState = savedPrefs.autoDownloadWifiOnly
+        autoDownloadLikedState = savedPrefs.autoDownloadLiked
+        autoDownloadPlayedState = savedPrefs.autoDownloadPlayed
+        autoDownloadChargingOnlyState = savedPrefs.autoDownloadChargingOnly
+        autoDownloadMaxCountState = savedPrefs.autoDownloadMaxCount
 
         val savedLikes = MusicLibraryStore.loadLiked()
         if (savedLikes.isNotEmpty()) {
@@ -1033,6 +1146,40 @@ object MusicPlayerEngine {
         playJob = scope.launch {
             val wakeLock = acquireTransitionWakeLock(ctx)
             try {
+                // Offline-first: play directly from In-app or Device storage copy when downloaded
+                val offline = com.visionmusic.app.data.MusicDownloadManager.getDownloaded(item.id)
+                val offlineUri = offline?.playUri
+                if (offline != null && !offlineUri.isNullOrBlank()) {
+                    if (currentSong?.id != item.id) return@launch
+                    currentStreamUrl = offlineUri
+                    audioQualityLabel = if (offline.isPublic) "OFFLINE · MUSIC" else "OFFLINE · IN-APP"
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(item.title)
+                        .setArtist(com.visionmusic.app.data.cleanArtistLabel(item.artist))
+                        .setAlbumTitle(item.album.takeIf { it.isNotBlank() })
+                        .setArtworkUri(item.artworkUrl.takeIf { it.isNotBlank() }?.toUri())
+                        .build()
+                    val mediaItem = MediaItem.Builder()
+                        .setMediaId(item.id)
+                        .setUri(offlineUri)
+                        .setMimeType(offline.mimeType)
+                        .setMediaMetadata(metadata)
+                        .build()
+                    exo.setMediaItem(mediaItem)
+                    exo.prepare()
+                    if (startPositionMs > 0L) {
+                        exo.seekTo(startPositionMs)
+                        positionMs = startPositionMs
+                    }
+                    exo.playWhenReady = true
+                    if (offline.song.durationSec > 0L) durationMs = offline.song.durationSec * 1000L
+                    persistSession()
+                    return@launch
+                }
+
+                // Trigger auto-download for played tracks if enabled in Settings
+                com.visionmusic.app.data.MusicDownloadManager.onSongPlayed(item)
+
                 val resolved = AudioStreamExtractor.resolveAudio(
                     videoId = item.id,
                     title = item.title,
@@ -1563,7 +1710,10 @@ object MusicPlayerEngine {
             if (com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
                 remoteLikedIds = remoteLikedIds + songId
             }
-            if (target != null) likedSongs = listOf(target) + likedSongs.filterNot { it.id == songId }
+            if (target != null) {
+                likedSongs = listOf(target) + likedSongs.filterNot { it.id == songId }
+                com.visionmusic.app.data.MusicDownloadManager.onSongLiked(target)
+            }
         }
         MusicLibraryStore.saveLiked(likedSongs)
         onRemoteLikeChanged?.invoke(songId, target, nowLiked)

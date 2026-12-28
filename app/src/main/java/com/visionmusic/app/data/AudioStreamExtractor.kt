@@ -107,6 +107,16 @@ object AudioStreamExtractor {
     }
 
     /** Explicitly marks [songId] as having no playable official music video (cached + persisted). */
+    fun markVideoAvailable(songId: String) {
+        if (songId.isBlank()) return
+        val wasUnavailable = videoAvailability[songId] == false
+        videoAvailability[songId] = true
+        if (wasUnavailable) {
+            val known = videoAvailability.entries.filter { !it.value }.map { it.key }.toSet()
+            MusicLibraryStore.saveUnavailableVideoIds(known)
+        }
+    }
+
     fun markVideoUnavailable(songId: String) {
         if (songId.isBlank()) return
         videoAvailability[songId] = false

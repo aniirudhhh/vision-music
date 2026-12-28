@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -195,6 +196,19 @@ private fun MorphingMiniPlayer(
 
     Box(
         modifier = modifier
+            .then(
+                if (palette.isLight) {
+                    Modifier.shadow(
+                        elevation = 14.dp,
+                        shape = pillShape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.20f),
+                        spotColor = Color.Black.copy(alpha = 0.24f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(pillShape)
             .combinedClickable(
                 enabled = interactive,
@@ -295,7 +309,7 @@ private fun MorphingMiniPlayer(
                     if (isLoading) {
                         CircularProgressIndicator(
                             color = palette.accent,
-                            trackColor = Color.White.copy(alpha = 0.12f),
+                            trackColor = palette.borderDefault,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(34.dp),
                         )
@@ -345,7 +359,7 @@ private fun MorphingMiniPlayer(
                 if (isLoading) {
                     CircularProgressIndicator(
                         color = palette.accent,
-                        trackColor = Color.White.copy(alpha = 0.16f),
+                        trackColor = palette.borderDefault,
                         strokeWidth = 2.4.dp,
                         modifier = Modifier
                             .fillMaxSize()
@@ -373,6 +387,7 @@ private fun ProgressRing(
     strokeWidthDp: Float,
     insetDp: Float,
 ) {
+    val trackColor = MaterialTheme.visionPalette.borderDefault
     Canvas(
         modifier = Modifier
             .fillMaxSize()
@@ -381,7 +396,7 @@ private fun ProgressRing(
         val strokePx = strokeWidthDp.dp.toPx()
         val progress = if (durationMs > 0L) (positionMsProvider().toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
         drawArc(
-            color = Color.White.copy(alpha = 0.16f),
+            color = trackColor,
             startAngle = -90f,
             sweepAngle = 360f,
             useCenter = false,

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -29,6 +30,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.visionmusic.app.player.MusicPlayerHost
 import com.visionmusic.app.player.automix.AutoMixMode
+import com.visionmusic.app.player.automix.AutoMixModels
 import com.visionmusic.app.ui.components.MusicIcons
 import com.visionmusic.app.ui.theme.RobotoCondensed
 import com.visionmusic.app.ui.theme.VisionRadius
@@ -56,6 +60,7 @@ fun AutoMixSettingsScreen(
     val palette = MaterialTheme.visionPalette
     val mode = host.autoMixMode
     val controlsEnabled = mode != AutoMixMode.OFF
+    val modelState by AutoMixModels.state.collectAsState()
 
     BackHandler(onBack = onBack)
 
@@ -230,14 +235,163 @@ fun AutoMixSettingsScreen(
                 )
             }
 
+            // Optional downloadable ONNX beat & vocal analysis models
+            MixCard("Enhanced analysis (ONNX)") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val statusTitle = when (val s = modelState) {
+                        is AutoMixModels.State.Missing -> "Beat & vocal models not downloaded"
+                        is AutoMixModels.State.Downloading -> "Downloading ${s.activeLabel}"
+                        is AutoMixModels.State.Ready -> "Beat & vocal models ready"
+                        is AutoMixModels.State.Failed -> "Download failed"
+                    }
+                    val statusSubtitle = when (val s = modelState) {
+                        is AutoMixModels.State.Missing ->
+                            "Optional ${AutoMixModels.formatMb(AutoMixModels.totalBytes)} on-device models for downbeat-locked, vocal-aware blends."
+                        is AutoMixModels.State.Downloading ->
+                            "${(s.progress * 100f).roundToInt()}% · ${AutoMixModels.formatMb(s.bytesRead)} / ${AutoMixModels.formatMb(s.totalBytes)}"
+                        is AutoMixModels.State.Ready ->
+                            "${AutoMixModels.formatMb(s.totalBytes)} stored on device · Runs 100% offline."
+                        is AutoMixModels.State.Failed -> s.message
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = statusTitle,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = statusSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (modelState is AutoMixModels.State.Failed) palette.danger else palette.textMuted,
+                        )
+                    }
+
+                    if (modelState is AutoMixModels.State.Downloading) {
+                        val s = modelState as AutoMixModels.State.Downloading
+                        LinearProgressIndicator(
+                            progress = { s.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (modelState) {
+                            is AutoMixModels.State.Missing -> {
+                                Box(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .clickable {
+                                            AutoMixModels.download(wifiOnly = host.autoMixOnnxWifiOnly)
+                                        }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Download (${AutoMixModels.formatMb(AutoMixModels.totalBytes)})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.onAccent,
+                                    )
+                                }
+                            }
+                            is AutoMixModels.State.Downloading -> {
+                                Box(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surfaceElevated)
+                                        .border(0.75.dp, palette.borderDefault, CircleShape)
+                                        .clickable { AutoMixModels.cancelDownload() }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Cancel",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.textPrimary,
+                                    )
+                                }
+                            }
+                            is AutoMixModels.State.Failed -> {
+                                Box(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .clickable {
+                                            AutoMixModels.download(wifiOnly = host.autoMixOnnxWifiOnly)
+                                        }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.onAccent,
+                                    )
+                                }
+                            }
+                            is AutoMixModels.State.Ready -> {
+                                Box(
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surfaceElevated)
+                                        .border(0.75.dp, palette.borderDefault, CircleShape)
+                                        .clickable { AutoMixModels.deleteAll() }
+                                        .padding(horizontal = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Delete models",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.danger,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (modelState is AutoMixModels.State.Ready) {
+                    HorizontalDivider(color = palette.borderSubtle)
+                    MixToggleRow(
+                        title = "Use neural beat & vocal models",
+                        subtitle = "When off, AutoMix uses lightweight DSP analysis instead",
+                        checked = host.autoMixUseOnnx,
+                        enabled = mode == AutoMixMode.AUTO_MIX,
+                        onCheckedChange = { host.autoMixUseOnnx = it },
+                    )
+                }
+                HorizontalDivider(color = palette.borderSubtle)
+                MixToggleRow(
+                    title = "Download on Wi-Fi only",
+                    subtitle = "Avoid mobile data when fetching the optional models",
+                    checked = host.autoMixOnnxWifiOnly,
+                    enabled = true,
+                    onCheckedChange = { host.autoMixOnnxWifiOnly = it },
+                )
+            }
+
             // Reset button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(VisionRadius.lg))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(VisionRadius.xxl))
                     .background(palette.surfaceCard)
-                    .border(0.75.dp, palette.borderSubtle, RoundedCornerShape(VisionRadius.lg))
+                    .border(0.5.dp, palette.borderSubtle, RoundedCornerShape(VisionRadius.xxl))
                     .clickable { host.resetAutoMixDefaults() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -264,14 +418,14 @@ private fun MixCard(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             color = palette.textMuted,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(VisionRadius.lg))
+                .clip(RoundedCornerShape(VisionRadius.xxl))
                 .background(palette.surfaceCard)
-                .border(0.75.dp, palette.borderSubtle, RoundedCornerShape(VisionRadius.lg)),
+                .border(0.5.dp, palette.borderSubtle, RoundedCornerShape(VisionRadius.xxl)),
         ) {
             content()
         }

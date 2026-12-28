@@ -88,6 +88,8 @@ fun LibraryScreen(
     ytSavedPlaylists: List<MusicShelfItem> = emptyList(),
     onOpenRemotePlaylist: ((MusicShelfItem) -> Unit)? = null,
     likedCountOverride: Int? = null,
+    downloadedCount: Int = 0,
+    activeDownloadCount: Int = 0,
     accountAvatarUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -194,7 +196,11 @@ fun LibraryScreen(
                 LibraryLinkRow(
                     icon = MusicIcons.Download,
                     title = "Downloads",
-                    countText = "0 offline",
+                    countText = when {
+                        activeDownloadCount > 0 -> "$activeDownloadCount downloading…"
+                        downloadedCount <= 0 -> "0 offline"
+                        else -> "$downloadedCount offline"
+                    },
                     onClick = onOpenDownloads,
                 )
             }

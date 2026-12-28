@@ -34,6 +34,7 @@ data class MixPlan(
     val bassSwapStrength: Float = 0.75f,
     val targetBpm: Float = 0f,
     val label: String = "",
+    val neuralAligned: Boolean = false,
 )
 
 /**
@@ -119,20 +120,74 @@ object AutoMixPlanner {
                 val targetCapMs = (crossfadeSec.coerceIn(2, 12) * 1_000L)
                 val beatsPerBlend = if (keyCompat >= 0.62f) 16 else 12
                 val rawBlendMs = ((beatsPerBlend * 60_000f) / midBpm).toLong()
-                val blendMs = rawBlendMs
+                var blendMs = rawBlendMs
                     .coerceIn(4_500L, targetCapMs.coerceAtLeast(5_000L))
                     .coerceAtMost(cueOut / 3)
 
-                // Align incoming start right onto its detected beat phase
-                val alignedInStart = alignToBeatPhase(
-                    baseMs = cueIn,
-                    beatPhaseMs = inProfile.headBeatPhaseMs,
-                    bpm = alignedInBpm,
+                // If neural downbeats are available, lock BOTH outgoing trigger and incoming entry to bar 1.
+                val hasNeuralOut = outProfile.tailDownbeatsMs.isNotEmpty()
+                val hasNeuralIn = inProfile.headDownbeatsMs.isNotEmpty()
+                val desiredTrigger = (cueOut - blendMs).coerceAtLeast(5_000L)
+
+                var triggerAtMs = if (hasNeuralOut) {
+                    pickBestOutAnchor(
+                        candidates = outProfile.tailDownbeatsMs,
+                        targetMs = desiredTrigger,
+                        cueOutMs = cueOut,
+                        vocalCurve = outProfile.tailVocalCurve,
+                        windowStartMs = outProfile.tailWindowStartMs,
+                        vocalFps = outProfile.vocalFrameRate,
+                    )
+                } else {
+                    desiredTrigger
+                }
+
+                // Adjust blend duration cleanly when anchored to a neural downbeat
+                if (hasNeuralOut) {
+                    blendMs = (cueOut - triggerAtMs).coerceIn(3_200L, targetCapMs.coerceAtLeast(5_000L))
+                }
+
+                // Align incoming start onto a neural downbeat (preferring vocal-free intro bars),
+                // or fall back to heuristic beat phase offset.
+                val alignedInStart = if (hasNeuralIn) {
+                    pickBestInAnchor(
+                        candidates = inProfile.headDownbeatsMs,
+                        cueInMs = cueIn,
+                        vocalCurve = inProfile.headVocalCurve,
+                        vocalFps = inProfile.vocalFrameRate,
+                    )
+                } else {
+                    alignToBeatPhase(
+                        baseMs = cueIn,
+                        beatPhaseMs = inProfile.headBeatPhaseMs,
+                        bpm = alignedInBpm,
+                    )
+                }
+
+                // Vocal-clash guard: if both tracks are heavily singing across the overlap, tighten the handoff.
+                val outVocal = avgVocalLevel(
+                    curve = outProfile.tailVocalCurve,
+                    fromMs = triggerAtMs - outProfile.tailWindowStartMs,
+                    toMs = (triggerAtMs + blendMs) - outProfile.tailWindowStartMs,
+                    fps = outProfile.vocalFrameRate,
                 )
+                val inVocal = avgVocalLevel(
+                    curve = inProfile.headVocalCurve,
+                    fromMs = alignedInStart,
+                    toMs = alignedInStart + blendMs,
+                    fps = inProfile.vocalFrameRate,
+                )
+                if (outVocal >= 0.45f && inVocal >= 0.45f && blendMs > 4_800L) {
+                    val shorter = (blendMs * 0.65f).toLong().coerceAtLeast(3_500L)
+                    triggerAtMs = (cueOut - shorter).coerceAtLeast(5_000L)
+                    blendMs = shorter
+                }
+
+                val neuralAligned = hasNeuralOut || hasNeuralIn || outProfile.usedOnnxVocals || inProfile.usedOnnxVocals
 
                 return MixPlan(
                     style = MixStyle.BEAT_MATCH_MIX,
-                    triggerAtMs = (cueOut - blendMs).coerceAtLeast(5_000L),
+                    triggerAtMs = triggerAtMs,
                     durationMs = blendMs,
                     inStartMs = alignedInStart,
                     outStartSpeed = 1f,
@@ -143,6 +198,7 @@ object AutoMixPlanner {
                     bassSwapStrength = bassStrength,
                     targetBpm = midBpm,
                     label = "MIXING · ${midBpm.roundToInt()} BPM",
+                    neuralAligned = neuralAligned,
                 )
             }
 
@@ -195,5 +251,56 @@ object AutoMixPlanner {
         val delta = (baseMs - beatPhaseMs) % beatMs
         val snap = if (delta == 0L) baseMs else baseMs + (beatMs - delta)
         return snap.coerceIn(0L, 10_000L)
+    }
+
+    /** Picks the outgoing neural downbeat near [targetMs] with the lowest trailing vocal activity. */
+    private fun pickBestOutAnchor(
+        candidates: LongArray,
+        targetMs: Long,
+        cueOutMs: Long,
+        vocalCurve: FloatArray,
+        windowStartMs: Long,
+        vocalFps: Float,
+    ): Long {
+        val valid = candidates.filter { it in 5_000L..(cueOutMs - 3_000L) }
+        if (valid.isEmpty()) return targetMs
+        return valid.minByOrNull { ms ->
+            val distPenalty = abs(ms - targetMs) / 4_000f
+            val vocalPenalty = avgVocalLevel(
+                curve = vocalCurve,
+                fromMs = ms - windowStartMs,
+                toMs = cueOutMs - windowStartMs,
+                fps = vocalFps,
+            ) * 1.8f
+            distPenalty + vocalPenalty
+        } ?: targetMs
+    }
+
+    /** Picks the incoming neural downbeat near [cueInMs] before the lead vocal enters if available. */
+    private fun pickBestInAnchor(
+        candidates: LongArray,
+        cueInMs: Long,
+        vocalCurve: FloatArray,
+        vocalFps: Float,
+    ): Long {
+        val valid = candidates.filter { it in cueInMs.coerceAtLeast(0L)..8_500L }
+        if (valid.isEmpty()) return cueInMs
+        val firstClean = valid.firstOrNull { ms ->
+            avgVocalLevel(vocalCurve, ms, ms + 2_500L, vocalFps) < 0.35f
+        }
+        return firstClean ?: valid.first()
+    }
+
+    private fun avgVocalLevel(curve: FloatArray, fromMs: Long, toMs: Long, fps: Float): Float {
+        if (curve.isEmpty() || fps <= 0f || toMs <= fromMs) return 0f
+        val startIdx = ((fromMs / 1000f) * fps).toInt().coerceIn(0, curve.lastIndex)
+        val endIdx = ((toMs / 1000f) * fps).toInt().coerceIn(startIdx, curve.lastIndex)
+        var sum = 0f
+        var count = 0
+        for (i in startIdx..endIdx) {
+            sum += curve[i]
+            count++
+        }
+        return if (count > 0) sum / count else 0f
     }
 }

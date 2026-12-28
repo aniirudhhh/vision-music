@@ -105,6 +105,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.visionmusic.app.R
 import com.visionmusic.app.data.LyricLine
 import com.visionmusic.app.data.LyricsClient
@@ -164,6 +166,7 @@ fun NowPlayingScreen(
     // Initialize synchronously from persistent cache so video-less songs never flicker or reconnect on reopen.
     val wantVideoMode = host.preferVideoMode
     var videoLoading by remember(song.id) { mutableStateOf(false) }
+    var videoFrameReady by remember(song.id) { mutableStateOf(false) }
     var videoAvailable by remember(song.id) {
         mutableStateOf(com.visionmusic.app.data.AudioStreamExtractor.peekVideoAvailable(song.id))
     }
@@ -371,9 +374,13 @@ fun NowPlayingScreen(
     ) {
         // Pre-blurred 96×96 backdrop cached once per track -> zero live RenderEffect blur cost at 120 FPS!
         val backdropContext = LocalContext.current
-        var blurredBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
+        var blurredBackdrop by remember(heroArtUrl) {
+            mutableStateOf(ArtworkColorExtractor.peekBlurredBackdrop(heroArtUrl))
+        }
         LaunchedEffect(heroArtUrl) {
-            blurredBackdrop = ArtworkColorExtractor.loadBlurredBackdrop(backdropContext, heroArtUrl)
+            if (blurredBackdrop == null) {
+                blurredBackdrop = ArtworkColorExtractor.loadBlurredBackdrop(backdropContext, heroArtUrl)
+            }
         }
         val backdropScrim = remember {
             Brush.verticalGradient(
@@ -420,9 +427,21 @@ fun NowPlayingScreen(
                         .fillMaxHeight(0.56f)
                         .align(Alignment.TopCenter),
                 ) {
-                    // High-res artwork underneath while first video frame buffers
+                    // Cached thumbnail immediately visible underneath; high-res artwork sharpens on top
                     AsyncImage(
-                        model = heroArtUrl,
+                        model = song.artworkUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    AsyncImage(
+                        model = remember(heroArtUrl, song.artworkUrl) {
+                            ImageRequest.Builder(backdropContext)
+                                .data(heroArtUrl)
+                                .placeholderMemoryCacheKey(song.artworkUrl)
+                                .crossfade(false)
+                                .build()
+                        },
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -436,11 +455,21 @@ fun NowPlayingScreen(
                         audioPositionProvider = { host.positionMs },
                         onLoadingChanged = { videoLoading = it },
                         onAspectChanged = { videoAspect = it },
-                        onUnavailable = {
-                            com.visionmusic.app.data.AudioStreamExtractor.markVideoUnavailable(song.id)
-                            videoAvailable = false
-                            videoLoading = false
-                            videoUnavailableMsg = "No video available"
+                        onFirstFrameRendered = { renderedId ->
+                            if (renderedId == song.id) {
+                                videoFrameReady = true
+                                videoAvailable = true
+                                videoLoading = false
+                                videoUnavailableMsg = null
+                            }
+                        },
+                        onUnavailable = { failedId ->
+                            if (failedId == song.id && !videoFrameReady) {
+                                com.visionmusic.app.data.AudioStreamExtractor.markVideoUnavailable(failedId)
+                                videoAvailable = false
+                                videoLoading = false
+                                videoUnavailableMsg = "No video available"
+                            }
                         },
                         maxHeight = host.videoQualityMaxHeight,
                         playbackSpeed = host.playbackSpeed,
@@ -638,12 +667,15 @@ fun NowPlayingScreen(
                                 }
                             },
                         )
-                        videoUnavailableMsg?.let { msg ->
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.62f),
-                            )
+                        val showUnavailableBanner = !videoFrameReady && !videoLoading && !showHeroVideo
+                        if (showUnavailableBanner) {
+                            videoUnavailableMsg?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.62f),
+                                )
+                            }
                         }
                     }
                 }
@@ -811,7 +843,7 @@ fun NowPlayingScreen(
                             spotColor = Color.Black.copy(alpha = 0.65f),
                         )
                         .clip(RoundedCornerShape(curRadius))
-                        .background(palette.surfaceCard)
+                        .background(Color(0xFF141418))
                         .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(curRadius))
                         .pointerInput(activePane, host.canSkipNext, host.canSkipPrevious) {
                             if (activePane == 0) {
@@ -893,18 +925,27 @@ fun NowPlayingScreen(
                         }
                         .clickable(enabled = activePane != 0) { activePane = 0 },
                 ) {
-                    Crossfade(
-                        targetState = heroArtUrl,
-                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-                        label = "player_art_crossfade",
-                    ) { url ->
+                    // Instant cached thumbnail underneath (eliminates blank white/black flash on open & wake)
+                    if (song.artworkUrl.isNotBlank() && song.artworkUrl != heroArtUrl) {
                         AsyncImage(
-                            model = url,
-                            contentDescription = song.title,
+                            model = song.artworkUrl,
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    AsyncImage(
+                        model = remember(heroArtUrl, song.artworkUrl) {
+                            ImageRequest.Builder(backdropContext)
+                                .data(heroArtUrl)
+                                .placeholderMemoryCacheKey(song.artworkUrl)
+                                .crossfade(false)
+                                .build()
+                        },
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 

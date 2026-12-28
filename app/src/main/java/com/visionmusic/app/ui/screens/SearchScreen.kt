@@ -1,6 +1,13 @@
 package com.visionmusic.app.ui.screens
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,11 +44,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +74,8 @@ import com.visionmusic.app.ui.theme.RobotoCondensed
 import com.visionmusic.app.ui.theme.VisionRadius
 import com.visionmusic.app.ui.theme.visionPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -74,15 +87,19 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = MaterialTheme.visionPalette
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(MusicSearchFilter.ALL) }
     var results by remember { mutableStateOf<List<MusicShelfItem>>(emptyList()) }
+    var continuationToken by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var recentSearches by remember { mutableStateOf(MusicLibraryStore.loadRecentSearches()) }
+    val resultsListState = remember(submittedQuery, filter) { LazyListState() }
 
     fun submitQuery(raw: String) {
         val trimmed = raw.trim()
@@ -94,6 +111,33 @@ fun SearchScreen(
         recentSearches = updated
         MusicLibraryStore.saveRecentSearches(updated)
         focusManager.clearFocus()
+    }
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                submitQuery(spoken)
+            }
+        }
+    }
+
+    fun launchVoiceSearch() {
+        focusManager.clearFocus()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a song, artist, or video")
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Voice search is not available on this device", Toast.LENGTH_SHORT).show()
+        }
     }
 
     LaunchedEffect(query, submittedQuery) {
@@ -109,12 +153,66 @@ fun SearchScreen(
     LaunchedEffect(submittedQuery, filter) {
         if (submittedQuery.isBlank()) {
             results = emptyList()
+            continuationToken = null
             isLoading = false
+            isLoadingMore = false
             return@LaunchedEffect
         }
+        val reqQuery = submittedQuery
+        val reqFilter = filter
         isLoading = true
-        results = YouTubeMusicClient.search(submittedQuery, filter)
-        isLoading = false
+        isLoadingMore = false
+        continuationToken = null
+        val page = try {
+            YouTubeMusicClient.searchPage(reqQuery, reqFilter)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            return@LaunchedEffect
+        } catch (_: Throwable) {
+            YouTubeMusicClient.SearchPage(emptyList(), null)
+        }
+        if (submittedQuery == reqQuery && filter == reqFilter) {
+            results = page.items.distinctBy { "${it.kind}_${it.id}" }
+            continuationToken = page.continuation
+            isLoading = false
+        }
+    }
+
+    // Infinite lazy loading: fetch next continuation page as user nears bottom
+    LaunchedEffect(resultsListState, submittedQuery, filter, continuationToken) {
+        val token = continuationToken ?: return@LaunchedEffect
+        val reqQuery = submittedQuery
+        val reqFilter = filter
+        if (reqQuery.isBlank() || isLoading) return@LaunchedEffect
+
+        snapshotFlow {
+            val info = resultsListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = info.totalItemsCount
+            total > 0 && lastVisible >= total - 5
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (isLoadingMore || continuationToken != token) return@collect
+                if (submittedQuery != reqQuery || filter != reqFilter) return@collect
+                isLoadingMore = true
+                val nextPage = try {
+                    YouTubeMusicClient.searchContinuation(token, reqFilter)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    return@collect
+                } catch (_: Throwable) {
+                    YouTubeMusicClient.SearchPage(emptyList(), null)
+                }
+                if (submittedQuery == reqQuery && filter == reqFilter) {
+                    val existingKeys = results.mapTo(HashSet()) { "${it.kind}_${it.id}" }
+                    val fresh = nextPage.items.filter { existingKeys.add("${it.kind}_${it.id}") }
+                    if (fresh.isNotEmpty()) {
+                        results = results + fresh
+                    }
+                    continuationToken = if (fresh.isNotEmpty()) nextPage.continuation else null
+                    isLoadingMore = false
+                }
+            }
     }
 
     Column(
@@ -130,54 +228,78 @@ fun SearchScreen(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
         )
 
-        // Search input box
+        // Search input box + circular voice search button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(VisionRadius.full))
-                .background(palette.surfaceCard)
-                .border(0.75.dp, palette.borderDefault, RoundedCornerShape(VisionRadius.full))
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(MusicIcons.Search, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "Songs, albums, artists",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textMuted,
-                        maxLines = 1,
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(VisionRadius.full))
+                    .background(palette.surfaceCard)
+                    .border(0.75.dp, palette.borderDefault, RoundedCornerShape(VisionRadius.full))
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(MusicIcons.Search, null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Songs, albums, artists",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { submitQuery(query) },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.textPrimary),
-                    cursorBrush = SolidColor(palette.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = { submitQuery(query) },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (query.isNotEmpty()) {
+                    Icon(
+                        imageVector = MusicIcons.Close,
+                        contentDescription = "Clear",
+                        tint = palette.textMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable {
+                                query = ""
+                                submittedQuery = ""
+                                focusManager.clearFocus()
+                            },
+                    )
+                }
             }
-            if (query.isNotEmpty()) {
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceCard)
+                    .border(0.75.dp, palette.borderDefault, CircleShape)
+                    .clickable { launchVoiceSearch() },
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
-                    imageVector = MusicIcons.Close,
-                    contentDescription = "Clear",
-                    tint = palette.textMuted,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clickable {
-                            query = ""
-                            submittedQuery = ""
-                            focusManager.clearFocus()
-                        },
+                    imageVector = MusicIcons.Mic,
+                    contentDescription = "Voice search",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -366,10 +488,11 @@ fun SearchScreen(
 
                 else -> {
                     LazyColumn(
+                        state = resultsListState,
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(results, key = { "${it.kind}_${it.id}_${it.title}" }) { item ->
+                        items(results, key = { "${it.kind}_${it.id}" }) { item ->
                             val isArtist = item.kind == ShelfItemKind.ARTIST
                             val isWide = !isArtist && YouTubeMusicClient.isWideThumbnail(item.artworkUrl, item.isVideo)
                             val shownSubtitle = if (item.kind == ShelfItemKind.SONG) {
@@ -446,6 +569,23 @@ fun SearchScreen(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        if (isLoadingMore) {
+                            item(key = "search_loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.dp,
+                                        color = palette.accent,
+                                    )
                                 }
                             }
                         }

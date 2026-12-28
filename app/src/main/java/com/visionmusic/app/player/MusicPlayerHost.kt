@@ -152,9 +152,45 @@ class MusicPlayerHost(
         get() = MusicPlayerEngine.autoMixEchoOut
         set(value) { MusicPlayerEngine.autoMixEchoOut = value }
 
+    var autoMixUseOnnx: Boolean
+        get() = MusicPlayerEngine.autoMixUseOnnx
+        set(value) { MusicPlayerEngine.autoMixUseOnnx = value }
+
+    var autoMixOnnxWifiOnly: Boolean
+        get() = MusicPlayerEngine.autoMixOnnxWifiOnly
+        set(value) { MusicPlayerEngine.autoMixOnnxWifiOnly = value }
+
     var keepScreenOnVideo: Boolean
         get() = MusicPlayerEngine.keepScreenOnVideo
         set(value) { MusicPlayerEngine.keepScreenOnVideo = value }
+
+    var downloadStorageMode: String
+        get() = MusicPlayerEngine.downloadStorageMode
+        set(value) { MusicPlayerEngine.downloadStorageMode = value }
+
+    var autoDownloadEnabled: Boolean
+        get() = MusicPlayerEngine.autoDownloadEnabled
+        set(value) { MusicPlayerEngine.autoDownloadEnabled = value }
+
+    var autoDownloadWifiOnly: Boolean
+        get() = MusicPlayerEngine.autoDownloadWifiOnly
+        set(value) { MusicPlayerEngine.autoDownloadWifiOnly = value }
+
+    var autoDownloadLiked: Boolean
+        get() = MusicPlayerEngine.autoDownloadLiked
+        set(value) { MusicPlayerEngine.autoDownloadLiked = value }
+
+    var autoDownloadPlayed: Boolean
+        get() = MusicPlayerEngine.autoDownloadPlayed
+        set(value) { MusicPlayerEngine.autoDownloadPlayed = value }
+
+    var autoDownloadChargingOnly: Boolean
+        get() = MusicPlayerEngine.autoDownloadChargingOnly
+        set(value) { MusicPlayerEngine.autoDownloadChargingOnly = value }
+
+    var autoDownloadMaxCount: Int
+        get() = MusicPlayerEngine.autoDownloadMaxCount
+        set(value) { MusicPlayerEngine.autoDownloadMaxCount = value }
 
     fun resetAutoMixDefaults() = MusicPlayerEngine.resetAutoMixDefaults()
 

@@ -40,60 +40,83 @@ sealed interface UpdateCheckResult {
  * `cacheDir/updates/`, and hands off to Android's native package installer via FileProvider.
  */
 object AppUpdater {
+    private const val RELEASES_LIST_URL = "https://api.github.com/repos/aniirudhhh/vision-music/releases?per_page=30"
     private const val LATEST_RELEASE_URL = "https://api.github.com/repos/aniirudhhh/vision-music/releases/latest"
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
+                .url(RELEASES_LIST_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "VISION-Music/${BuildConfig.VERSION_NAME}")
+                .build()
+            val bestFromList = YouTubeMusicClient.httpClient.newCall(req).execute().use { resp ->
+                if (resp.code == 404) return@withContext UpdateCheckResult.UpToDate
+                if (!resp.isSuccessful) return@use null
+                val array = json.parseToJsonElement(resp.body.string()) as? JsonArray ?: return@use null
+                val candidates = array.mapNotNull { it as? JsonObject }.mapNotNull { parseRelease(it) }
+                candidates.maxWithOrNull { a, b -> compareVersions(a.versionName, b.versionName) }
+            }
+            if (bestFromList != null) {
+                return@withContext if (isNewerVersion(bestFromList.versionName, BuildConfig.VERSION_NAME)) {
+                    UpdateCheckResult.Available(bestFromList)
+                } else {
+                    UpdateCheckResult.UpToDate
+                }
+            }
+
+            // Fallback to /releases/latest if list endpoint returned nothing usable
+            val fallbackReq = Request.Builder()
                 .url(LATEST_RELEASE_URL)
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "VISION-Music/${BuildConfig.VERSION_NAME}")
                 .build()
-            YouTubeMusicClient.httpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 404) {
-                    // No published release yet on GitHub
-                    return@withContext UpdateCheckResult.UpToDate
-                }
-                if (!resp.isSuccessful) {
-                    return@withContext UpdateCheckResult.Error("HTTP ${resp.code}")
-                }
+            YouTubeMusicClient.httpClient.newCall(fallbackReq).execute().use { resp ->
+                if (resp.code == 404) return@withContext UpdateCheckResult.UpToDate
+                if (!resp.isSuccessful) return@withContext UpdateCheckResult.Error("HTTP ${resp.code}")
                 val root = json.parseToJsonElement(resp.body.string()) as? JsonObject
                     ?: return@withContext UpdateCheckResult.Error("Invalid response")
-                val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (tag.isBlank()) return@withContext UpdateCheckResult.UpToDate
-
-                val remoteVersion = tag.removePrefix("v").removePrefix("V")
-                if (!isNewerVersion(remoteVersion, BuildConfig.VERSION_NAME)) {
-                    return@withContext UpdateCheckResult.UpToDate
+                val latest = parseRelease(root) ?: return@withContext UpdateCheckResult.UpToDate
+                if (isNewerVersion(latest.versionName, BuildConfig.VERSION_NAME)) {
+                    UpdateCheckResult.Available(latest)
+                } else {
+                    UpdateCheckResult.UpToDate
                 }
-
-                val assets = root["assets"] as? JsonArray ?: JsonArray(emptyList())
-                val apkAsset = assets.mapNotNull { it as? JsonObject }.firstOrNull { obj ->
-                    obj["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
-                }
-                val apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val apkSize = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L
-                val notes = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull
-                    ?: "https://github.com/aniirudhhh/vision-music/releases"
-
-                if (apkUrl.isBlank()) {
-                    return@withContext UpdateCheckResult.UpToDate
-                }
-
-                UpdateCheckResult.Available(
-                    AppReleaseInfo(
-                        tagName = tag,
-                        versionName = remoteVersion,
-                        notes = notes,
-                        apkUrl = apkUrl,
-                        apkSizeBytes = apkSize,
-                        htmlUrl = htmlUrl,
-                    ),
-                )
             }
         }.getOrElse { UpdateCheckResult.Error(it.message ?: "Network error") }
+    }
+
+    private fun parseRelease(root: JsonObject): AppReleaseInfo? {
+        val isDraft = root["draft"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+        val isPrerelease = root["prerelease"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+        if (isDraft || isPrerelease) return null
+
+        val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (tag.isBlank()) return null
+        val remoteVersion = tag.removePrefix("v").removePrefix("V").trim()
+        if (remoteVersion.isBlank()) return null
+
+        val assets = root["assets"] as? JsonArray ?: JsonArray(emptyList())
+        val apkAsset = assets.mapNotNull { it as? JsonObject }.firstOrNull { obj ->
+            obj["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
+        }
+        val apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (apkUrl.isBlank()) return null
+
+        val apkSize = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L
+        val notes = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull
+            ?: "https://github.com/aniirudhhh/vision-music/releases"
+
+        return AppReleaseInfo(
+            tagName = tag,
+            versionName = remoteVersion,
+            notes = notes,
+            apkUrl = apkUrl,
+            apkSizeBytes = apkSize,
+            htmlUrl = htmlUrl,
+        )
     }
 
     suspend fun downloadAndInstall(
@@ -166,15 +189,18 @@ object AppUpdater {
         runCatching { context.startActivity(installIntent) }
     }
 
-    internal fun isNewerVersion(remote: String, current: String): Boolean {
-        val rParts = remote.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
-        val cParts = current.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
-        val maxLen = maxOf(rParts.size, cParts.size)
+    internal fun compareVersions(a: String, b: String): Int {
+        val aParts = a.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+        val bParts = b.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+        val maxLen = maxOf(aParts.size, bParts.size)
         for (i in 0 until maxLen) {
-            val r = rParts.getOrElse(i) { 0 }
-            val c = cParts.getOrElse(i) { 0 }
-            if (r != c) return r > c
+            val av = aParts.getOrElse(i) { 0 }
+            val bv = bParts.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
         }
-        return false
+        return 0
     }
+
+    internal fun isNewerVersion(remote: String, current: String): Boolean =
+        compareVersions(remote, current) > 0
 }

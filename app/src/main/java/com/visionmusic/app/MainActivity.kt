@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,12 +50,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.view.WindowInsetsControllerCompat
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import com.visionmusic.app.ui.theme.ArtworkColorExtractor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.visionmusic.app.data.AppReleaseInfo
 import com.visionmusic.app.data.AppUpdater
 import com.visionmusic.app.data.BrowsePageDetail
+import com.visionmusic.app.data.DownloadStorageMode
 import com.visionmusic.app.data.MusicChip
+import com.visionmusic.app.data.MusicDownloadManager
 import com.visionmusic.app.data.MusicLibraryStore
 import com.visionmusic.app.data.UpdateCheckResult
 import com.visionmusic.app.data.MusicSearchFilter
@@ -81,6 +92,7 @@ import com.visionmusic.app.ui.nav.FloatingNavigationItem
 import com.visionmusic.app.ui.nav.rememberVisionNavBarScrollState
 import com.visionmusic.app.ui.screens.ArtistScreen
 import com.visionmusic.app.ui.screens.AutoMixSettingsScreen
+import com.visionmusic.app.ui.screens.DownloadsScreen
 import com.visionmusic.app.ui.screens.HomeScreen
 import com.visionmusic.app.ui.screens.LibraryScreen
 import com.visionmusic.app.ui.screens.LocalPlaylist
@@ -160,7 +172,9 @@ private fun VisionMusicRoot(
 ) {
     val context = LocalContext.current
     val palette = MaterialTheme.visionPalette
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val playerHost = remember { MusicPlayerHost(context.applicationContext, scope) }
     DisposableEffect(playerHost) { onDispose { playerHost.dispose() } }
@@ -183,6 +197,14 @@ private fun VisionMusicRoot(
     var showPlaybackOptionsSheet by remember { mutableStateOf(false) }
     var showAccountScreen by remember { mutableStateOf(false) }
     var showYtLogin by remember { mutableStateOf(false) }
+    val isNowPlayingDark = showNowPlaying && playerHost.currentSong != null
+    val useDarkSystemIcons = palette.isLight && !isNowPlayingDark && !showYtLogin
+    SideEffect {
+        val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+        val controller = WindowInsetsControllerCompat(window, view)
+        controller.isAppearanceLightStatusBars = useDarkSystemIcons
+        controller.isAppearanceLightNavigationBars = useDarkSystemIcons
+    }
     var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
     var updateDownloadError by remember { mutableStateOf<String?>(null) }
@@ -190,6 +212,9 @@ private fun VisionMusicRoot(
     val ytConnected by YouTubeMusicCookieStore.isConnected.collectAsState()
     val ytProfile by YouTubeMusicCookieStore.accountProfile.collectAsState()
     val ytAccountName = ytProfile?.name
+    val downloadedTracks by MusicDownloadManager.completed.collectAsState()
+    val activeDownloadsMap by MusicDownloadManager.active.collectAsState()
+    val activeDownloads = remember(activeDownloadsMap) { activeDownloadsMap.values.toList() }
     var localPlaylists by remember {
         MusicLibraryStore.init(context.applicationContext)
         mutableStateOf(
@@ -614,6 +639,33 @@ private fun VisionMusicRoot(
         }
     }
 
+    // Wake-up recovery: evict stale Doze sockets and auto-retry Home if it failed while sleeping.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                YouTubeMusicClient.evictIdleConnections()
+                if (homeShelves.isEmpty() && homeError != null && !isLoadingHome) {
+                    loadHome()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Proactively prefetch fullscreen 1200px artwork & blurred backdrop whenever the active track changes.
+    LaunchedEffect(playerHost.currentSong?.id, playerHost.currentSong?.artworkUrl) {
+        val art = playerHost.currentSong?.artworkUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val heroUrl = YouTubeMusicClient.upscaleHeroArt(art, isArtist = false)
+        val appCtx = context.applicationContext
+        val loader = SingletonImageLoader.get(appCtx)
+        loader.enqueue(ImageRequest.Builder(appCtx).data(art).build())
+        if (heroUrl.isNotBlank() && heroUrl != art) {
+            loader.enqueue(ImageRequest.Builder(appCtx).data(heroUrl).build())
+        }
+        ArtworkColorExtractor.loadBlurredBackdrop(appCtx, heroUrl)
+    }
+
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
         onConsumeDeepLink()
@@ -802,6 +854,8 @@ private fun VisionMusicRoot(
                         likedCountOverride = if (ytConnected) {
                             ytLikedTotalCount ?: ytLikedSongs.size.takeIf { it > 0 }
                         } else null,
+                        downloadedCount = downloadedTracks.size,
+                        activeDownloadCount = activeDownloads.count { it.error == null },
                         accountAvatarUrl = if (ytConnected) ytProfile?.avatarUrl else null,
                     )
                 }
@@ -1070,26 +1124,19 @@ private fun VisionMusicRoot(
                     }
 
                     "downloads" -> {
-                        PlaylistDetailScreen(
-                            title = "Downloads",
-                            subtitle = "Offline audio",
-                            artworkUrl = "",
-                            tracks = emptyList(),
-                            isLoading = false,
+                        DownloadsScreen(
+                            completed = downloadedTracks,
+                            active = activeDownloads,
+                            storageMode = DownloadStorageMode.fromId(playerHost.downloadStorageMode),
                             currentSong = playerHost.currentSong,
                             isPlaying = playerHost.isPlaying,
                             bottomPadding = bottomContentPadding,
                             onBack = { activeLibrarySection = null },
-                            onPlayTrack = { track, all -> playerHost.playSong(track, all) },
-                            onShuffleAll = {},
-                            onTrackMenu = {},
-                            onShare = {},
-                            onRetry = {},
-                            heroIcon = MusicIcons.Download,
-                            heroGradient = listOf(Color(0xFF065F46), Color(0xFF06281E), Color(0xFF0A0A0D)),
-                            emptyTitle = "No downloads yet",
-                            emptySubtitle = "Offline audio downloads will appear here.",
-                            showRetry = false,
+                            onOpenSettings = { showSettingsScreen = true },
+                            onPlaySong = { track, all -> playerHost.playSong(track, all) },
+                            onShuffleAll = { shuffled ->
+                                if (shuffled.isNotEmpty()) playerHost.playSong(shuffled.first(), shuffled)
+                            },
                         )
                     }
                 }
@@ -1222,6 +1269,10 @@ private fun VisionMusicRoot(
                     homeShelves = emptyList()
                     homeChips = emptyList()
                     selectedChip = null
+                    chipShelves = emptyList()
+                    chipContinuation = null
+                    homeContinuation = null
+                    homeSeenTitles.clear()
                     loadHome(refreshing = false)
                 },
                 onBack = { showSettingsScreen = false },
@@ -1318,6 +1369,8 @@ private fun VisionMusicRoot(
                 isLiked = playerHost.isLiked(song.id),
                 isCurrentTrack = isCurrent,
                 isInQueue = queueIdx >= 0,
+                isDownloaded = downloadedTracks.any { it.song.id == song.id },
+                isDownloading = activeDownloadsMap[song.id]?.let { it.error == null } == true,
                 playlists = localPlaylists,
                 onDismiss = {
                     menuItem = null
@@ -1334,6 +1387,17 @@ private fun VisionMusicRoot(
                 onAddToQueue = { playerHost.addToQueue(song) },
                 onStartRadio = { playerHost.playRadio(song) },
                 onToggleLike = { playerHost.toggleLike(song.id, song) },
+                onDownloadAction = if (item.kind == ShelfItemKind.SONG) {
+                    {
+                        when {
+                            activeDownloadsMap[song.id]?.let { it.error == null } == true ->
+                                MusicDownloadManager.cancel(song.id)
+                            downloadedTracks.any { it.song.id == song.id } ->
+                                MusicDownloadManager.delete(song.id)
+                            else -> MusicDownloadManager.enqueue(song, isAuto = false)
+                        }
+                    }
+                } else null,
                 onAddToPlaylist = { plId ->
                     localPlaylists = localPlaylists.map { pl ->
                         if (pl.id == plId && pl.tracks.none { it.id == song.id }) {

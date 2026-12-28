@@ -18,6 +18,7 @@ import com.composables.icons.lucide.ListMusic
 import com.composables.icons.lucide.ListPlus
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquareQuote
+import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.Music
 import com.composables.icons.lucide.Pause
@@ -68,6 +69,7 @@ object MusicIcons {
     val Share: ImageVector get() = Lucide.Share2
     val Plus: ImageVector get() = Lucide.Plus
     val Check: ImageVector get() = Lucide.Check
+    val Mic: ImageVector get() = Lucide.Mic
     val Moon: ImageVector get() = Lucide.Moon
     val Headphones: ImageVector get() = Lucide.Headphones
     val Flame: ImageVector get() = Lucide.Flame

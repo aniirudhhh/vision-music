@@ -25,6 +25,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
@@ -73,6 +75,7 @@ import com.visionmusic.app.ui.nav.jelly.JellyMotion
 import com.visionmusic.app.ui.nav.jelly.drawJellyGlow
 import com.visionmusic.app.ui.nav.jelly.drawJellyPill
 import com.visionmusic.app.ui.nav.jelly.jellyPillPath
+import com.visionmusic.app.ui.theme.visionPalette
 import dev.chrisbanes.haze.HazeState
 import kotlin.math.abs
 import kotlin.math.max
@@ -86,6 +89,7 @@ data class FloatingNavigationItem(
 
 private val VisionNavAccent = Color(0xFFF5F5F5)
 private val VisionNavMuted = Color(0xFFB3B3B8)
+private val VisionNavMutedLight = Color(0xFF5A5F69)
 private val StandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 /**
@@ -170,7 +174,8 @@ fun FloatingNavigationBar(
         label = "jelly_labels",
     )
     val labelFraction = labelFractionOverride ?: animatedLabelFraction
-    val selectedSurface = accentColor.copy(alpha = 0.20f)
+    val isLight = MaterialTheme.visionPalette.isLight
+    val selectedSurface = accentColor.copy(alpha = if (isLight) 0.12f else 0.20f)
     val selectedIndex = items.indexOfFirst { it.selected }
     val motion = remember(items.size) { JellyMotion(selectedIndex, items.size) }
     val currentItems by rememberUpdatedState(items)
@@ -263,14 +268,30 @@ fun FloatingNavigationBar(
                             .matchParentSize()
                             .graphicsLayer { translationX = motion.frame.panelOffset * density.density },
                     ) {
-                        // Layer 1: real refracted frosted glass capsule
+                        // Layer 1: real refracted frosted glass capsule (floating drop shadow in Light mode)
                         Box(
                             Modifier
                                 .matchParentSize()
+                                .then(
+                                    if (isLight) {
+                                        Modifier.shadow(
+                                            elevation = 14.dp,
+                                            shape = RoundedCornerShape(50),
+                                            clip = false,
+                                            ambientColor = Color.Black.copy(alpha = 0.20f),
+                                            spotColor = Color.Black.copy(alpha = 0.24f),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clip(RoundedCornerShape(50))
                                 .drawWithContent {
                                     drawContent()
-                                    drawJellyGlow(motion.frame, accentColor.copy(alpha = glowStrength))
+                                    drawJellyGlow(
+                                        motion.frame,
+                                        accentColor.copy(alpha = glowStrength * if (isLight) 0.35f else 1f),
+                                    )
                                 },
                         ) {
                             GlassBarSurface(hazeState, Modifier.matchParentSize(), glowStrength)
@@ -354,7 +375,8 @@ private fun JellyTabRow(
     iconSize: Dp,
     modifier: Modifier,
 ) {
-    val color = if (active) accentColor else VisionNavMuted
+    val isLight = MaterialTheme.visionPalette.isLight
+    val color = if (active) accentColor else if (isLight) VisionNavMutedLight else VisionNavMuted
     val style = TextStyle(
         fontSize = 12.sp,
         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,

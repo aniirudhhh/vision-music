@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -67,6 +68,7 @@ object YouTubeMusicClient {
     var regionCode: String = "IN"
 
     val HOME_SUPPLEMENT_BROWSE_IDS = listOf(
+        "FEmusic_charts",
         "FEmusic_new_releases",
         "FEmusic_explore",
     )
@@ -79,8 +81,14 @@ object YouTubeMusicClient {
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 30, TimeUnit.SECONDS))
         .retryOnConnectionFailure(true)
         .build()
+
+    /** Drops idle pooled sockets after screen-off / Doze so the next request gets a fresh connection. */
+    fun evictIdleConnections() {
+        runCatching { httpClient.connectionPool.evictAll() }
+    }
 
     /**
      * Media-specific OkHttpClient sharing [httpClient]'s connection pool.
@@ -169,6 +177,17 @@ object YouTubeMusicClient {
         }
     }
 
+    /** Applies a new content region and resets anonymous visitor state so regional feeds refresh. */
+    fun onRegionChanged(newRegion: String) {
+        val normalized = newRegion.trim().uppercase().ifBlank { "IN" }
+        regionCode = normalized
+        synchronized(visitorLock) {
+            visitorData = null
+            visitorFetched = false
+            lastVisitorAttemptMs = 0L
+        }
+    }
+
     /**
      * Mints an anonymous `visitorData` + live `INNERTUBE_CLIENT_VERSION` from
      * `music.youtube.com`, matching BitChord's `Innertube.ensureVisitorData()`.
@@ -189,12 +208,14 @@ object YouTubeMusicClient {
                 val reqBuilder = Request.Builder()
                     .url("https://music.youtube.com/")
                     .header("User-Agent", USER_AGENT)
-                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Accept-Language", "en-$regionCode,en;q=0.9")
                 if (cookies.isNotBlank()) {
                     reqBuilder.header("Cookie", cookies)
                     YouTubeMusicCookieStore.buildSapisidAuthHeader()?.let {
                         reqBuilder.header("Authorization", it)
                     }
+                } else {
+                    reqBuilder.header("Cookie", "PREF=gl=$regionCode&hl=en")
                 }
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                     if (resp.isSuccessful) {
@@ -247,6 +268,7 @@ object YouTubeMusicClient {
             .header("Referer", "https://music.youtube.com/")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", liveClientVersion)
+            .header("Accept-Language", "en-$regionCode,en;q=0.9")
         visitorData?.takeIf { it.isNotBlank() }?.let {
             reqBuilder.header("X-Goog-Visitor-Id", it)
         }
@@ -258,22 +280,38 @@ object YouTubeMusicClient {
             YouTubeMusicCookieStore.buildSapisidAuthHeader()?.let {
                 reqBuilder.header("Authorization", it)
             }
+        } else {
+            // Ensure anonymous requests honor the selected region code
+            reqBuilder.header("Cookie", "PREF=gl=$regionCode&hl=en")
         }
-        return runCatching {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "POST $path HTTP ${resp.code}")
-                    return null
+        val builtReq = reqBuilder.build()
+        repeat(2) { attempt ->
+            try {
+                httpClient.newCall(builtReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "POST $path HTTP ${resp.code}")
+                        return null
+                    }
+                    val parsed = json.parseToJsonElement(resp.body.string()) as? JsonObject
+                    // Keep session visitorData fresh if YouTube rotates it in responseContext
+                    parsed?.get("responseContext")?.jsonObject
+                        ?.get("visitorData")?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { visitorData = it }
+                    return parsed
                 }
-                val parsed = json.parseToJsonElement(resp.body.string()) as? JsonObject
-                // Keep session visitorData fresh if YouTube rotates it in responseContext
-                parsed?.get("responseContext")?.jsonObject
-                    ?.get("visitorData")?.jsonPrimitive?.contentOrNull
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { visitorData = it }
-                parsed
+            } catch (io: java.io.IOException) {
+                Log.w(TAG, "POST $path attempt ${attempt + 1} failed: ${io.message}")
+                if (attempt == 0) {
+                    evictIdleConnections()
+                    try { Thread.sleep(350L) } catch (_: InterruptedException) { return null }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "POST $path failed: ${t.message}")
+                return null
             }
-        }.onFailure { Log.w(TAG, "POST $path failed: ${it.message}") }.getOrNull()
+        }
+        return null
     }
 
     /** Reads the signed-in Google account profile (name, handle/email, avatar) from `account/account_menu`. */
@@ -844,16 +882,44 @@ object YouTubeMusicClient {
         return null
     }
 
+    data class SearchPage(
+        val items: List<MusicShelfItem>,
+        val continuation: String? = null,
+    )
+
     suspend fun search(query: String, filter: MusicSearchFilter = MusicSearchFilter.ALL): List<MusicShelfItem> =
+        searchPage(query, filter).items
+
+    suspend fun searchPage(query: String, filter: MusicSearchFilter = MusicSearchFilter.ALL): SearchPage =
         withContext(Dispatchers.IO) {
-            if (query.isBlank()) return@withContext emptyList()
+            if (query.isBlank()) return@withContext SearchPage(emptyList(), null)
             val body = buildJsonObject {
                 put("query", query.trim())
                 if (filter.ytParams.isNotBlank()) put("params", filter.ytParams)
                 put("context", baseContext())
             }
-            val root = post("search", body) ?: return@withContext emptyList()
-            parseSearchItems(root, filter)
+            val root = post("search", body) ?: return@withContext SearchPage(emptyList(), null)
+            val items = parseSearchItems(root, filter)
+            val token = extractContinuationToken(root).takeIf { items.isNotEmpty() }
+            SearchPage(items = items, continuation = token)
+        }
+
+    suspend fun searchContinuation(token: String, filter: MusicSearchFilter): SearchPage =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank()) return@withContext SearchPage(emptyList(), null)
+            val body = buildJsonObject {
+                put("continuation", token)
+                put("context", baseContext())
+            }
+            val root = post(
+                path = "search",
+                body = body,
+                query = mapOf("ctoken" to token, "continuation" to token, "type" to "next"),
+            ) ?: return@withContext SearchPage(emptyList(), null)
+            val items = parseSearchItems(root, filter)
+            val nextToken = extractContinuationToken(root)
+                ?.takeIf { it != token && items.isNotEmpty() }
+            SearchPage(items = items, continuation = nextToken)
         }
 
     private val FAN_VIDEO_NOISE_RE = Regex(
@@ -1230,7 +1296,8 @@ object YouTubeMusicClient {
 
         val thumbPair = extractBestThumbInfo(obj["thumbnail"])
         val isVideo = kind == ShelfItemKind.SONG && (
-            videoType == "MUSIC_VIDEO_TYPE_OMV" ||
+            defaultFilter == MusicSearchFilter.VIDEOS ||
+                videoType == "MUSIC_VIDEO_TYPE_OMV" ||
                 videoType == "MUSIC_VIDEO_TYPE_UGC" ||
                 (thumbPair.width > thumbPair.height && thumbPair.height > 0)
             )

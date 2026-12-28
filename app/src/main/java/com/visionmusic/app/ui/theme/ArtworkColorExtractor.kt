@@ -34,6 +34,13 @@ object ArtworkColorExtractor {
         secondary = Color(0xFF0EA5E9),
     )
 
+    /** Synchronously returns a pre-blurred backdrop if already cached (frame-1 zero-flash reopen). */
+    fun peekBlurredBackdrop(url: String?): ImageBitmap? {
+        val clean = url?.trim().orEmpty()
+        if (clean.isBlank()) return null
+        return blurCache.get(clean)
+    }
+
     /**
      * Loads and pre-blurs a compact 96×96 artwork bitmap once on IO/Default so fullscreen
      * players can render silky 120 FPS ambient backdrops with zero per-frame GPU RenderEffect blur.

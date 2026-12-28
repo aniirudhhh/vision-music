@@ -40,7 +40,16 @@ data class PlaybackPrefs(
     val autoMixSkipAlbums: Boolean = true,
     val autoMixShowIndicator: Boolean = true,
     val autoMixEchoOut: Boolean = true,
+    val autoMixUseOnnx: Boolean = true,
+    val autoMixOnnxWifiOnly: Boolean = true,
     val keepScreenOnVideo: Boolean = true,
+    val downloadStorageMode: String = "in_app",
+    val autoDownloadEnabled: Boolean = false,
+    val autoDownloadWifiOnly: Boolean = true,
+    val autoDownloadLiked: Boolean = true,
+    val autoDownloadPlayed: Boolean = false,
+    val autoDownloadChargingOnly: Boolean = false,
+    val autoDownloadMaxCount: Int = 50,
 )
 
 /**
@@ -78,7 +87,16 @@ object MusicLibraryStore {
     private const val KEY_AUTOMIX_SKIP_ALBUMS = "pref_automix_skip_albums"
     private const val KEY_AUTOMIX_INDICATOR = "pref_automix_show_indicator"
     private const val KEY_AUTOMIX_ECHO = "pref_automix_echo_out"
+    private const val KEY_AUTOMIX_USE_ONNX = "pref_automix_use_onnx"
+    private const val KEY_AUTOMIX_ONNX_WIFI_ONLY = "pref_automix_onnx_wifi_only"
     private const val KEY_KEEP_SCREEN_ON_VIDEO = "pref_keep_screen_on_video"
+    private const val KEY_DOWNLOAD_STORAGE_MODE = "pref_download_storage_mode"
+    private const val KEY_AUTO_DOWNLOAD_ENABLED = "pref_auto_download_enabled"
+    private const val KEY_AUTO_DOWNLOAD_WIFI_ONLY = "pref_auto_download_wifi_only"
+    private const val KEY_AUTO_DOWNLOAD_LIKED = "pref_auto_download_liked"
+    private const val KEY_AUTO_DOWNLOAD_PLAYED = "pref_auto_download_played"
+    private const val KEY_AUTO_DOWNLOAD_CHARGING = "pref_auto_download_charging_only"
+    private const val KEY_AUTO_DOWNLOAD_MAX_COUNT = "pref_auto_download_max_count"
     private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
     private const val KEY_UNAVAILABLE_VIDEOS = "unavailable_video_ids_v1"
     private const val MAX_HISTORY = 40
@@ -159,7 +177,16 @@ object MusicLibraryStore {
             .putBoolean(KEY_AUTOMIX_SKIP_ALBUMS, values.autoMixSkipAlbums)
             .putBoolean(KEY_AUTOMIX_INDICATOR, values.autoMixShowIndicator)
             .putBoolean(KEY_AUTOMIX_ECHO, values.autoMixEchoOut)
+            .putBoolean(KEY_AUTOMIX_USE_ONNX, values.autoMixUseOnnx)
+            .putBoolean(KEY_AUTOMIX_ONNX_WIFI_ONLY, values.autoMixOnnxWifiOnly)
             .putBoolean(KEY_KEEP_SCREEN_ON_VIDEO, values.keepScreenOnVideo)
+            .putString(KEY_DOWNLOAD_STORAGE_MODE, values.downloadStorageMode)
+            .putBoolean(KEY_AUTO_DOWNLOAD_ENABLED, values.autoDownloadEnabled)
+            .putBoolean(KEY_AUTO_DOWNLOAD_WIFI_ONLY, values.autoDownloadWifiOnly)
+            .putBoolean(KEY_AUTO_DOWNLOAD_LIKED, values.autoDownloadLiked)
+            .putBoolean(KEY_AUTO_DOWNLOAD_PLAYED, values.autoDownloadPlayed)
+            .putBoolean(KEY_AUTO_DOWNLOAD_CHARGING, values.autoDownloadChargingOnly)
+            .putInt(KEY_AUTO_DOWNLOAD_MAX_COUNT, values.autoDownloadMaxCount)
             .apply()
     }
 
@@ -192,7 +219,16 @@ object MusicLibraryStore {
             autoMixSkipAlbums = sp.getBoolean(KEY_AUTOMIX_SKIP_ALBUMS, true),
             autoMixShowIndicator = sp.getBoolean(KEY_AUTOMIX_INDICATOR, true),
             autoMixEchoOut = sp.getBoolean(KEY_AUTOMIX_ECHO, true),
+            autoMixUseOnnx = sp.getBoolean(KEY_AUTOMIX_USE_ONNX, true),
+            autoMixOnnxWifiOnly = sp.getBoolean(KEY_AUTOMIX_ONNX_WIFI_ONLY, true),
             keepScreenOnVideo = sp.getBoolean(KEY_KEEP_SCREEN_ON_VIDEO, true),
+            downloadStorageMode = sp.getString(KEY_DOWNLOAD_STORAGE_MODE, "in_app")?.takeIf { it.isNotBlank() } ?: "in_app",
+            autoDownloadEnabled = sp.getBoolean(KEY_AUTO_DOWNLOAD_ENABLED, false),
+            autoDownloadWifiOnly = sp.getBoolean(KEY_AUTO_DOWNLOAD_WIFI_ONLY, true),
+            autoDownloadLiked = sp.getBoolean(KEY_AUTO_DOWNLOAD_LIKED, true),
+            autoDownloadPlayed = sp.getBoolean(KEY_AUTO_DOWNLOAD_PLAYED, false),
+            autoDownloadChargingOnly = sp.getBoolean(KEY_AUTO_DOWNLOAD_CHARGING, false),
+            autoDownloadMaxCount = sp.getInt(KEY_AUTO_DOWNLOAD_MAX_COUNT, 50).coerceAtLeast(0),
         )
     }
 

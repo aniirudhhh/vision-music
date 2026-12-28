@@ -9,6 +9,7 @@ uniform float2 resolution;
 uniform float density;
 uniform float outset;
 uniform float glowStrength;
+uniform float isLight;
 
 half3 sampleLight(float2 position, float2 tangent) {
     float2 spread = tangent * density * 10.0;
@@ -31,7 +32,11 @@ half4 main(float2 position) {
         / max(distanceToCenter, 0.001);
     float2 tangent = float2(-normal.y, normal.x);
     float depth = max(-distanceToEdge, 0.0) / density;
-    half3 surface = mix(backdrop.eval(position).rgb, half3(28.0, 28.0, 30.0) / 255.0, 0.55);
+
+    half3 bg = backdrop.eval(position).rgb;
+    half3 tintColor = mix(half3(28.0, 28.0, 30.0) / 255.0, half3(248.0, 248.0, 252.0) / 255.0, isLight);
+    float tintStrength = mix(0.55, 0.44, isLight);
+    half3 surface = mix(bg, tintColor, tintStrength);
     if (depth >= 16.0 || glowStrength <= 0.0) return half4(surface * coverage, coverage);
 
     float rim = exp(-0.0565 * depth - 0.0322 * depth * depth);
@@ -43,13 +48,27 @@ half4 main(float2 position) {
     half3 blueLight = sampleLight(position - normal * density * 57.0 * bend, tangent);
     half3 refracted = half3(redLight.r, greenLight.g, blueLight.b);
     half luminance = dot(refracted, half3(0.2126, 0.7152, 0.0722));
-    refracted = clamp(mix(half3(luminance), refracted, 1.25), 0.0, 1.0);
+    refracted = clamp(mix(half3(luminance), refracted, mix(1.25, 1.45, isLight)), 0.0, 1.0);
 
-    half3 sheen = half3(0.1735, 0.0529, 0.0184) + refracted * half3(0.0953, 0.3152, 0.3822);
-    half3 color = surface + sheen * rim * upperLight * glowStrength;
+    // Dark mode: luminous additive glass sheen
+    half3 darkSheen = half3(0.1735, 0.0529, 0.0184) + refracted * half3(0.0953, 0.3152, 0.3822);
+    half3 darkColor = surface + darkSheen * rim * upperLight * glowStrength;
+
+    // Light mode: true frosted crystal — tinted optical refraction + cool inner depth edge + specular lip
+    float rimInner = exp(-0.18 * depth);
+    half3 refractedTint = mix(surface, refracted, 0.58 * rim * glowStrength);
+    half3 lightColor = refractedTint - half3(0.045, 0.048, 0.058) * rimInner * glowStrength;
+    half3 color = mix(darkColor, lightColor, isLight);
+
     float highlight = exp(-pow((depth - 0.35) / 0.42, 2.0));
     float highlightLight = 0.12 + 0.88 * sqrt(max((1.0 - normal.y) * 0.5, 0.0));
-    color += half3(0.25) * highlight * highlightLight * glowStrength;
+    float topSpec = mix(0.25, 0.42, isLight);
+    color += half3(topSpec) * highlight * highlightLight * glowStrength;
+
+    // Crisp hairline optical rim stroke in light mode so glass edges stay razor-sharp against white
+    float outerLip = exp(-pow(depth / 0.65, 2.0));
+    color -= half3(0.085) * outerLip * isLight * (1.0 - 0.5 * highlightLight) * glowStrength;
+
     return half4(clamp(color, 0.0, 1.0) * coverage, coverage);
 }
 """

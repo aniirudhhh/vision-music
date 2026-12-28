@@ -116,6 +116,7 @@ data class BrowsePageDetail(
 enum class MusicSearchFilter(val label: String, val ytParams: String) {
     ALL("All", ""),
     SONGS("Songs", "EgWKAQIIAWoMEAMQBBAJEAoQBRAREBA%3D"),
+    VIDEOS("Videos", "EgWKAQIQAWoMEAMQBBAJEAoQBRAREBA%3D"),
     ALBUMS("Albums", "EgWKAQIYAWoMEAMQBBAJEAoQBRAREBA%3D"),
     ARTISTS("Artists", "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA%3D"),
     PLAYLISTS("Playlists", "EgWKAQIoAWoMEAMQBBAJEAoQBRAREBA%3D"),

@@ -68,6 +68,8 @@ fun MusicContextMenuSheet(
     isLiked: Boolean = false,
     isCurrentTrack: Boolean = false,
     isInQueue: Boolean = false,
+    isDownloaded: Boolean = false,
+    isDownloading: Boolean = false,
     playlists: List<LocalPlaylist> = emptyList(),
     onDismiss: () -> Unit,
     onPlayNow: () -> Unit,
@@ -75,6 +77,7 @@ fun MusicContextMenuSheet(
     onAddToQueue: () -> Unit,
     onStartRadio: () -> Unit,
     onToggleLike: () -> Unit = {},
+    onDownloadAction: (() -> Unit)? = null,
     onAddToPlaylist: (playlistId: String) -> Unit = {},
     onCreatePlaylistAndAdd: (playlistName: String) -> Unit = {},
     onRemoveFromPlaylist: (() -> Unit)? = null,
@@ -284,7 +287,7 @@ fun MusicContextMenuSheet(
                         onDismiss()
                     }
                 }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 6.dp))
+                HorizontalDivider(color = palette.borderSubtle, modifier = Modifier.padding(vertical = 6.dp))
                 MenuActionRow(
                     icon = MusicIcons.Heart,
                     label = if (isLiked) "Remove from liked songs" else "Save to liked songs",
@@ -292,6 +295,26 @@ fun MusicContextMenuSheet(
                 ) {
                     onToggleLike()
                     onDismiss()
+                }
+                if (onDownloadAction != null) {
+                    val dlLabel = when {
+                        isDownloading -> "Cancel download"
+                        isDownloaded -> "Remove download"
+                        else -> "Download offline"
+                    }
+                    val dlTint = when {
+                        isDownloading -> palette.danger
+                        isDownloaded -> palette.accent
+                        else -> palette.textPrimary
+                    }
+                    MenuActionRow(
+                        icon = if (isDownloaded) MusicIcons.Check else MusicIcons.Download,
+                        label = dlLabel,
+                        tint = dlTint,
+                    ) {
+                        onDownloadAction()
+                        onDismiss()
+                    }
                 }
                 MenuActionRow(MusicIcons.Plus, "Add to playlist") {
                     showPlaylistPicker = true

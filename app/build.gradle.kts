@@ -14,8 +14,12 @@ android {
         applicationId = "com.visionmusic.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.1.3"
+        versionCode = 5
+        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     val keystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
@@ -114,6 +118,10 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.5")
+
+    // Optional on-device ONNX Runtime for downloadable AutoMix beat/vocal models
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
 
     testImplementation("junit:junit:4.13.2")
 }

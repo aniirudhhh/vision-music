@@ -34,26 +34,42 @@ data class TrackMixProfile(
     val tailChroma: FloatArray,
     val headEnergy: Float,
     val tailEnergy: Float,
+    val headBeatsMs: LongArray = LongArray(0),
+    val headDownbeatsMs: LongArray = LongArray(0),
+    val tailBeatsMs: LongArray = LongArray(0),
+    val tailDownbeatsMs: LongArray = LongArray(0),
+    val headVocalCurve: FloatArray = FloatArray(0),
+    val tailVocalCurve: FloatArray = FloatArray(0),
+    val tailWindowStartMs: Long = 0L,
+    val vocalFrameRate: Float = 0f,
+    val usedOnnxBeat: Boolean = false,
+    val usedOnnxVocals: Boolean = false,
 )
 
 /**
  * Bounded on-device intro/outro PCM analyzer powered by Android's hardware `MediaExtractor`
- * + `MediaCodec`.
+ * + `MediaCodec`, optionally enhanced with downloadable ONNX Beat This! and open-unmix models.
  *
- * Reads only the first ~18s (intro) and last ~26s (outro) of a track, computes:
+ * Reads only the first ~18s (intro) and last ~22s (outro) of a track, computes:
  * - Audible `cueInMs` / `cueOutMs` (automatic dead-air trimming)
- * - Tempo (`BPM`) + beat confidence + phase via positive-onset autocorrelation (`70–175 BPM`)
+ * - Tempo (`BPM`) + beat confidence + phase (or exact neural beats & downbeats when installed)
+ * - Optional neural vocal-presence curves across intro/outro windows
  * - 12-bin harmonic chroma vector for key compatibility scoring
  * - Normalized RMS energy envelope
  */
 object TrackMixAnalyzer {
     private const val TAG = "VisionAutoMix"
     private const val HEAD_WINDOW_MS = 18_000L
-    private const val TAIL_WINDOW_MS = 26_000L
+    // Kept <= 22.2s so open-unmix's fixed 960-frame STFT window covers it in a single pass.
+    private const val TAIL_WINDOW_MS = 22_000L
     private const val HOP_MS = 20
     private const val ANALYZE_TIMEOUT_MS = 9_000L
+    private const val ANALYZE_ONNX_TIMEOUT_MS = 26_000L
     private const val MIN_BPM = 70
     private const val MAX_BPM = 175
+
+    /** Controlled by settings; effective only when the optional models are present on disk. */
+    @Volatile var useOnnxModels: Boolean = true
 
     private val cache = LruCache<String, TrackMixProfile>(64)
 
@@ -110,22 +126,57 @@ object TrackMixAnalyzer {
         cache.get(songId)?.let { return it }
         if (streamUrl.isBlank()) return null
 
+        val runBeatOnnx = useOnnxModels && AutoMixModels.isReady(AutoMixModels.BEAT)
+        val runVocalOnnx = useOnnxModels && AutoMixModels.isReady(AutoMixModels.VOCALS)
+        val capturePcm = runBeatOnnx || runVocalOnnx
+        val timeoutMs = if (capturePcm) ANALYZE_ONNX_TIMEOUT_MS else ANALYZE_TIMEOUT_MS
+
         return withContext(Dispatchers.IO) {
-            withTimeoutOrNull(ANALYZE_TIMEOUT_MS) {
+            withTimeoutOrNull(timeoutMs) {
                 runCatching {
                     val headers = headersForStream(streamUrl)
                     val head = if (analyzeHead) {
-                        extractWindowFeatures(streamUrl, headers, startMs = 0L, windowMs = HEAD_WINDOW_MS)
+                        extractWindowFeatures(
+                            url = streamUrl,
+                            headers = headers,
+                            startMs = 0L,
+                            windowMs = HEAD_WINDOW_MS,
+                            captureStereoPcm = capturePcm,
+                        )
                     } else null
 
                     val durMs = max(hintDurationMs, head?.durationMs ?: 0L)
                     val tailStart = (durMs - TAIL_WINDOW_MS).coerceAtLeast(0L)
                     val tail = if (analyzeTail && durMs > 12_000L) {
-                        extractWindowFeatures(streamUrl, headers, startMs = tailStart, windowMs = TAIL_WINDOW_MS)
+                        extractWindowFeatures(
+                            url = streamUrl,
+                            headers = headers,
+                            startMs = tailStart,
+                            windowMs = TAIL_WINDOW_MS,
+                            captureStereoPcm = capturePcm,
+                        )
                     } else head
 
                     if (head == null && tail == null) return@runCatching null
                     val finalDur = max(durMs, max(head?.durationMs ?: 0L, tail?.durationMs ?: 0L))
+
+                    // Optional ONNX beat/downbeat pass
+                    val headGrid = if (runBeatOnnx && head?.monoPcm != null) {
+                        OnnxBeatTracker.track(head.monoPcm, head.sampleRate, offsetMs = 0L)
+                    } else null
+                    val tailGrid = if (runBeatOnnx && tail?.monoPcm != null) {
+                        val base = if (tail === head) 0L else tailStart
+                        OnnxBeatTracker.track(tail.monoPcm, tail.sampleRate, offsetMs = base)
+                    } else null
+
+                    // Optional ONNX vocal presence mask pass
+                    val headVocals = if (runVocalOnnx && head?.leftPcm != null && head.rightPcm != null) {
+                        OnnxVocalTracker.track(head.leftPcm, head.rightPcm, head.sampleRate)
+                    } else null
+                    val tailVocals = if (runVocalOnnx && tail?.leftPcm != null && tail.rightPcm != null) {
+                        if (tail === head) headVocals
+                        else OnnxVocalTracker.track(tail.leftPcm, tail.rightPcm, tail.sampleRate)
+                    } else null
 
                     val cueIn = head?.let { detectCueInMs(it.rmsEnvelope) } ?: 0L
                     val cueOut = if (tail != null && finalDur > 15_000L) {
@@ -136,28 +187,50 @@ object TrackMixAnalyzer {
                         finalDur
                     }
 
+                    val useHeadGrid = headGrid != null && headGrid.confidence >= 0.40f
+                    val useTailGrid = tailGrid != null && tailGrid.confidence >= 0.40f
+
                     val profile = TrackMixProfile(
                         songId = songId,
                         durationMs = finalDur,
                         cueInMs = cueIn,
                         cueOutMs = cueOut,
-                        headBpm = head?.bpm ?: tail?.bpm ?: 0f,
-                        headConfidence = head?.beatConfidence ?: 0f,
-                        headBeatPhaseMs = head?.beatPhaseMs ?: 0L,
-                        tailBpm = tail?.bpm ?: head?.bpm ?: 0f,
-                        tailConfidence = tail?.beatConfidence ?: 0f,
-                        tailBeatPhaseMs = if (tail != null) tailStart + tail.beatPhaseMs else 0L,
+                        headBpm = if (useHeadGrid) headGrid!!.bpm else head?.bpm ?: tail?.bpm ?: 0f,
+                        headConfidence = if (useHeadGrid) headGrid!!.confidence else head?.beatConfidence ?: 0f,
+                        headBeatPhaseMs = if (useHeadGrid) {
+                            headGrid!!.downbeatsMs.firstOrNull() ?: headGrid.beatsMs.firstOrNull() ?: 0L
+                        } else {
+                            head?.beatPhaseMs ?: 0L
+                        },
+                        tailBpm = if (useTailGrid) tailGrid!!.bpm else tail?.bpm ?: head?.bpm ?: 0f,
+                        tailConfidence = if (useTailGrid) tailGrid!!.confidence else tail?.beatConfidence ?: 0f,
+                        tailBeatPhaseMs = if (useTailGrid) {
+                            tailGrid!!.downbeatsMs.lastOrNull() ?: tailGrid.beatsMs.lastOrNull() ?: 0L
+                        } else if (tail != null) {
+                            tailStart + tail.beatPhaseMs
+                        } else 0L,
                         headChroma = head?.chroma ?: FloatArray(12),
                         tailChroma = tail?.chroma ?: FloatArray(12),
                         headEnergy = head?.avgEnergy ?: 0.5f,
                         tailEnergy = tail?.avgEnergy ?: 0.5f,
+                        headBeatsMs = if (useHeadGrid) headGrid!!.beatsMs else LongArray(0),
+                        headDownbeatsMs = if (useHeadGrid) headGrid!!.downbeatsMs else LongArray(0),
+                        tailBeatsMs = if (useTailGrid) tailGrid!!.beatsMs else LongArray(0),
+                        tailDownbeatsMs = if (useTailGrid) tailGrid!!.downbeatsMs else LongArray(0),
+                        headVocalCurve = headVocals?.values ?: FloatArray(0),
+                        tailVocalCurve = tailVocals?.values ?: FloatArray(0),
+                        tailWindowStartMs = if (tail === head) 0L else tailStart,
+                        vocalFrameRate = tailVocals?.frameRate ?: headVocals?.frameRate ?: 0f,
+                        usedOnnxBeat = useHeadGrid || useTailGrid,
+                        usedOnnxVocals = headVocals != null || tailVocals != null,
                     )
                     cache.put(songId, profile)
                     Log.d(
                         TAG,
                         "Analyzed $songId dur=${finalDur}ms cue=${cueIn}..${cueOut}ms " +
                             "headBpm=${"%.1f".format(profile.headBpm)}(${"%.2f".format(profile.headConfidence)}) " +
-                            "tailBpm=${"%.1f".format(profile.tailBpm)}(${"%.2f".format(profile.tailConfidence)})",
+                            "tailBpm=${"%.1f".format(profile.tailBpm)}(${"%.2f".format(profile.tailConfidence)}) " +
+                            "onnxBeat=${profile.usedOnnxBeat} onnxVocal=${profile.usedOnnxVocals}",
                     )
                     profile
                 }.onFailure {
@@ -175,6 +248,10 @@ object TrackMixAnalyzer {
         val beatPhaseMs: Long,
         val chroma: FloatArray,
         val avgEnergy: Float,
+        val sampleRate: Int,
+        val monoPcm: FloatArray?,
+        val leftPcm: FloatArray?,
+        val rightPcm: FloatArray?,
     )
 
     private fun extractWindowFeatures(
@@ -182,6 +259,7 @@ object TrackMixAnalyzer {
         headers: Map<String, String>,
         startMs: Long,
         windowMs: Long,
+        captureStereoPcm: Boolean,
     ): WindowFeatures? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -230,6 +308,14 @@ object TrackMixAnalyzer {
             val chromaStride = (sampleRate / 4_000).coerceAtLeast(1)
             var rawSampleCounter = 0
 
+            // Optional stereo PCM buffer for ONNX Beat This! / open-unmix models
+            val maxPcmSamples = if (captureStereoPcm) {
+                ((sampleRate * windowMs) / 1000L).toInt().coerceAtMost(sampleRate * 22)
+            } else 0
+            var leftBuf = if (captureStereoPcm) FloatArray(maxPcmSamples) else null
+            var rightBuf = if (captureStereoPcm) FloatArray(maxPcmSamples) else null
+            var pcmFill = 0
+
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -273,12 +359,20 @@ object TrackMixAnalyzer {
                             val ch = channels.coerceAtLeast(1)
                             var i = 0
                             while (i + ch <= shortCount && hopIdx < maxHops) {
+                                val s0 = outBuf.getShort(bufferInfo.offset + i * 2) / 32768f
+                                val s1 = if (ch >= 2) outBuf.getShort(bufferInfo.offset + (i + 1) * 2) / 32768f else s0
                                 var mono = 0.0
                                 for (c in 0 until ch) {
                                     mono += outBuf.getShort(bufferInfo.offset + (i + c) * 2) / 32768.0
                                 }
                                 mono /= ch
                                 accSq += mono * mono
+
+                                if (captureStereoPcm && leftBuf != null && rightBuf != null && pcmFill < maxPcmSamples) {
+                                    leftBuf[pcmFill] = s0
+                                    rightBuf[pcmFill] = s1
+                                    pcmFill++
+                                }
 
                                 // 1-pole low-pass (~180 Hz) isolating kick/bass transients for tighter beat tracking
                                 lpState += 0.025 * (mono - lpState)
@@ -315,6 +409,15 @@ object TrackMixAnalyzer {
                 computeChroma(chromaSamples, chromaFill, sampleRate.toFloat() / chromaStride)
             } else FloatArray(12)
             val avgEnergy = env.average().toFloat().coerceIn(0f, 1f)
+            val finalLeft = if (captureStereoPcm && leftBuf != null && pcmFill > sampleRate * 4) {
+                leftBuf.copyOf(pcmFill)
+            } else null
+            val finalRight = if (captureStereoPcm && rightBuf != null && pcmFill > sampleRate * 4) {
+                rightBuf.copyOf(pcmFill)
+            } else null
+            val finalMono = if (finalLeft != null && finalRight != null) {
+                FloatArray(finalLeft.size) { idx -> (finalLeft[idx] + finalRight[idx]) * 0.5f }
+            } else null
 
             return WindowFeatures(
                 durationMs = durationMs,
@@ -324,6 +427,10 @@ object TrackMixAnalyzer {
                 beatPhaseMs = phaseMs,
                 chroma = chroma,
                 avgEnergy = avgEnergy,
+                sampleRate = sampleRate,
+                monoPcm = finalMono,
+                leftPcm = finalLeft,
+                rightPcm = finalRight,
             )
         } finally {
             runCatching { codec?.stop() }

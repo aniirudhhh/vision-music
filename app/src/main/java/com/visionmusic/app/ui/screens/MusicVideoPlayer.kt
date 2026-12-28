@@ -62,7 +62,8 @@ fun MusicVideoSurface(
     audioPositionProvider: () -> Long,
     onLoadingChanged: (Boolean) -> Unit,
     onAspectChanged: (Float) -> Unit,
-    onUnavailable: () -> Unit,
+    onUnavailable: (String) -> Unit,
+    onFirstFrameRendered: (String) -> Unit = {},
     maxHeight: Int = 720,
     playbackSpeed: Float = 1.0f,
     centerCrop: Boolean = false,
@@ -74,6 +75,7 @@ fun MusicVideoSurface(
     val currentAudioPos by rememberUpdatedState(audioPositionProvider)
     val currentPlaybackSpeed by rememberUpdatedState(playbackSpeed)
     val currentOnUnavailable by rememberUpdatedState(onUnavailable)
+    val currentOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
     val currentOnLoading by rememberUpdatedState(onLoadingChanged)
     val currentOnAspect by rememberUpdatedState(onAspectChanged)
 
@@ -178,10 +180,13 @@ fun MusicVideoSurface(
     DisposableEffect(videoPlayer) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                android.util.Log.d("VisionVideo", "First video frame rendered for $currentVideoId")
+                val activeId = videoPlayer.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: currentVideoId
+                android.util.Log.d("VisionVideo", "First video frame rendered for $activeId")
                 firstFrameRendered = true
                 firstFrameCount += 1
+                AudioStreamExtractor.markVideoAvailable(activeId)
                 currentOnLoading(false)
+                currentOnFirstFrame(activeId)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -196,10 +201,18 @@ fun MusicVideoSurface(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                android.util.Log.w("VisionVideo", "Video playback error on $currentVideoId: ${error.errorCodeName} - ${error.message}")
-                AudioStreamExtractor.markVideoUnavailable(currentVideoId)
+                val failedId = videoPlayer.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+                android.util.Log.w("VisionVideo", "Video playback error on $failedId: ${error.errorCodeName} - ${error.message}")
+                if (failedId != currentVideoId) return
+                val isTransientIo = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                if (!isTransientIo) {
+                    AudioStreamExtractor.markVideoUnavailable(failedId)
+                }
                 currentOnLoading(false)
-                currentOnUnavailable()
+                if (!firstFrameRendered) {
+                    currentOnUnavailable(failedId)
+                }
             }
         }
         videoPlayer.addListener(listener)
@@ -254,7 +267,7 @@ fun MusicVideoSurface(
         if (currentVideoId != videoId) return@LaunchedEffect
         if (stream == null) {
             currentOnLoading(false)
-            currentOnUnavailable()
+            currentOnUnavailable(videoId)
             return@LaunchedEffect
         }
         if (stream.width > 0 && stream.height > 0) {
@@ -265,6 +278,7 @@ fun MusicVideoSurface(
         }
         val startPos = currentAudioPos().coerceAtLeast(0L)
         val mediaItem = MediaItem.Builder()
+            .setMediaId(videoId)
             .setUri(stream.url)
             .setMimeType(stream.mimeType)
             .build()
