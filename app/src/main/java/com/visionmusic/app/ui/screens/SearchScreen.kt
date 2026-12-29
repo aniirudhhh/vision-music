@@ -48,10 +48,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -84,12 +87,25 @@ fun SearchScreen(
     onPlaySong: (SongItem, List<SongItem>) -> Unit,
     onOpenItem: (MusicShelfItem) -> Unit,
     onItemMenu: ((MusicShelfItem) -> Unit)? = null,
+    focusRequestNonce: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val palette = MaterialTheme.visionPalette
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var lastHandledFocusNonce by remember { mutableStateOf(focusRequestNonce) }
     val view = LocalView.current
+
+    LaunchedEffect(focusRequestNonce) {
+        if (focusRequestNonce <= lastHandledFocusNonce) return@LaunchedEffect
+        lastHandledFocusNonce = focusRequestNonce
+        runCatching {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(MusicSearchFilter.ALL) }
@@ -243,6 +259,15 @@ fun SearchScreen(
                     .clip(RoundedCornerShape(VisionRadius.full))
                     .background(palette.surfaceCard)
                     .border(0.75.dp, palette.borderDefault, RoundedCornerShape(VisionRadius.full))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        runCatching {
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -267,7 +292,9 @@ fun SearchScreen(
                         keyboardActions = KeyboardActions(
                             onSearch = { submitQuery(query) },
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
                     )
                 }
                 if (query.isNotEmpty()) {

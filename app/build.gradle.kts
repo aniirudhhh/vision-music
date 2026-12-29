@@ -14,8 +14,8 @@ android {
         applicationId = "com.visionmusic.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.2.1"
+        versionCode = 7
+        versionName = System.getenv("RELEASE_VERSION_NAME")?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotBlank() } ?: "0.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

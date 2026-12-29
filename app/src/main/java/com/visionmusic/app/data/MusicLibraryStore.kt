@@ -99,9 +99,12 @@ object MusicLibraryStore {
     private const val KEY_AUTO_DOWNLOAD_MAX_COUNT = "pref_auto_download_max_count"
     private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
     private const val KEY_UNAVAILABLE_VIDEOS = "unavailable_video_ids_v1"
+    private const val KEY_PINNED_SPEED_DIAL = "pinned_speed_dial_v1"
+    private const val KEY_PINNED_SPEED_DIAL_ITEMS = "pinned_speed_dial_items_v2"
     private const val MAX_HISTORY = 40
     private const val MAX_RECENT_SEARCHES = 10
     private const val MAX_UNAVAILABLE_VIDEOS = 250
+    private const val MAX_PINNED_SPEED_DIAL = 26
 
     private val json = Json { ignoreUnknownKeys = true }
     private var prefs: SharedPreferences? = null
@@ -254,5 +257,47 @@ object MusicLibraryStore {
     fun loadUnavailableVideoIds(): Set<String> {
         val raw = prefs?.getString(KEY_UNAVAILABLE_VIDEOS, null) ?: return emptySet()
         return runCatching { json.decodeFromString<List<String>>(raw).toSet() }.getOrDefault(emptySet())
+    }
+
+    fun savePinnedSpeedDialItems(items: List<MusicShelfItem>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(
+                KEY_PINNED_SPEED_DIAL_ITEMS,
+                json.encodeToString(items.distinctBy { it.id }.take(MAX_PINNED_SPEED_DIAL)),
+            ).apply()
+        }
+    }
+
+    fun loadPinnedSpeedDialItems(): List<MusicShelfItem> {
+        val sp = prefs ?: return emptyList()
+        sp.getString(KEY_PINNED_SPEED_DIAL_ITEMS, null)?.let { raw ->
+            runCatching { return json.decodeFromString<List<MusicShelfItem>>(raw) }
+        }
+        // Migrate any v1 song-only pins seamlessly so existing user pins stay intact.
+        val legacy = loadPinnedSpeedDial()
+        return legacy.map { song ->
+            MusicShelfItem(
+                id = song.id,
+                title = song.title,
+                subtitle = song.artist,
+                artworkUrl = song.artworkUrl,
+                kind = ShelfItemKind.SONG,
+                isVideo = song.isVideo,
+                artistBrowseId = song.artistBrowseId,
+            )
+        }
+    }
+
+    fun savePinnedSpeedDial(items: List<SongItem>) {
+        val sp = prefs ?: return
+        runCatching {
+            sp.edit().putString(KEY_PINNED_SPEED_DIAL, json.encodeToString(items.distinctBy { it.id }.take(MAX_PINNED_SPEED_DIAL))).apply()
+        }
+    }
+
+    fun loadPinnedSpeedDial(): List<SongItem> {
+        val raw = prefs?.getString(KEY_PINNED_SPEED_DIAL, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SongItem>>(raw) }.getOrDefault(emptyList())
     }
 }

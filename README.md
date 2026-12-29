@@ -28,14 +28,14 @@
 
 ## Features
 
-- **Home & Discovery:** 3-page Speed Dial grid with an animated **Black Vinyl "Surprise me"** tile, mood exploration, infinite shelves, and artwork-tinted ambient header glow.
-- **High-Quality Audio:** Dual-source streaming (320 kbps AAC primary with automatic YouTube Music Opus/AAC fallback), chunked range loading, fast seek with a 30s back-buffer, background playback, notification/Bluetooth controls, and last-song resume.
-- **AutoMix & Song Transitions:** Dual-deck engine with silence trimming, tempo matching, bass-swap EQ, warm low-pass sweep, tempo-synced **Echo Out** tail, mid-blend headroom trim, 50% midpoint handoff, and smooth sleep timer fade-out. Fully customizable under **Settings → AutoMix & transitions**, with album and Repeat-One bypass.
-- **Official Music Videos:** Persistent Audio/Video switcher synced to the audio clock, edge-to-edge hero view with automatic letterbox cropping, selectable resolution (`360p`–`1080p`), keep-screen-on option, and smart no-video caching.
-- **Synced Lyrics:** Timed lyrics with auto-scroll and tap-to-seek, plus YouTube Music plain lyrics fallback.
-- **Search, Library & Account:** Live search suggestions, recent searches, liked songs, listening history, local playlists with rename/delete and sorting, and optional encrypted YouTube Music sign-in for personalized feeds, saved playlists, and two-way like sync.
-- **Deep Links & Updates:** Opens `music.youtube.com`, `youtube.com`, and `youtu.be` links via Share or Android App Links, and includes a built-in GitHub Releases updater under **Settings → About**.
-- **Themes & Icon:** 6 AMOLED theme presets (`Obsidian`, `Graphite`, `Midnight`, `Emerald`, `Rose`, `Amber`) plus an adaptive icon with Android 13+ monochrome support.
+- **Home & Discovery:** 3-page YouTube Music Speed Dial grid with an animated **Black Vinyl "Surprise me"** tile, **pin/unpin songs, playlists, albums, and artists** to Speed Dial, mood chips, infinite shelves, and artwork-tinted ambient header glow.
+- **High-Quality Audio:** Accurate dual-source streaming (320 kbps AAC primary with strict matching + automatic YouTube Music Opus/AAC fallback; music videos always play their own exact YouTube audio), chunked range loading, fast seek with a 30s back-buffer, background playback, notification/Bluetooth controls, and last-song resume.
+- **AutoMix & Song Transitions:** Dual-deck engine with silence trimming, tempo matching, bass-swap EQ, warm low-pass sweep, tempo-synced **Echo Out** tail, mid-blend headroom trim, 50% midpoint handoff, optional downloadable **ONNX** beat/vocal models with a live **`AI` downbeat lock indicator**, and smooth sleep timer fade-out. Fully customizable under **Settings → AutoMix & transitions**, with album and Repeat-One bypass.
+- **Official Music Videos:** Persistent frosted Audio/Video switcher synced to the audio clock, automatic HTTP `403`/IO stream recovery, auto-fallback to Audio mode when no video exists, selectable resolution (`360p`–`1080p`), smart `keepScreenOn` (only while a video frame is actively rendering), and persistent no-video caching.
+- **Synced Lyrics & Queue:** Centered synced lyrics with strict matching, auto-scroll, and tap-to-seek, plus YouTube Music plain lyrics fallback and **drag-and-drop Queue reordering**.
+- **Search, Downloads & Library:** Live suggestions, **Videos** filter with infinite paging, **circular voice-search button**, **double-tap Search tab to open the keyboard**, single-copy **In-app** or **Device storage (`Music/`)** downloads with **Smart Downloads**, liked songs, listening history, local playlists with rename/delete and sorting, and optional encrypted YouTube Music sign-in.
+- **Deep Links & Updates:** Opens `music.youtube.com`, `youtube.com`, and `youtu.be` links via Share or Android App Links (auto-playing shared songs and opening shared playlists/albums/artists directly), and includes a semantic-version GitHub Releases updater under **Settings → About**.
+- **Themes & Settings:** 6 AMOLED dark presets (`Obsidian`, `Graphite`, `Midnight`, `Emerald`, `Rose`, `Amber`) + premium **Light** theme with optical Liquid Glass navbar, categorized 2-level Settings hub, and an adaptive icon with Android 13+ monochrome support.
 
 ## Installation
 
@@ -61,5 +61,5 @@ The release workflow in `.github/workflows/release.yml` builds signed APKs autom
 
 ## Credits
 
-- Design and UI inspiration from [BitChord](https://github.com/TeamBitChord/BitChord).
-- Built with [Jetpack Compose](https://developer.android.com/compose), [Media3](https://developer.android.com/media/media3), [Coil](https://coil-kt.github.io/coil/), [Haze](https://github.com/chrisbanes/haze), [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor), and [LRCLIB](https://lrclib.net/).
+- Floating navigation bar and overall interface inspiration from [NuvioMobile](https://github.com/NuvioMedia/NuvioMobile).
+- Built with [Jetpack Compose](https://developer.android.com/compose), [Media3](https://developer.android.com/media/media3), [Coil](https://coil-kt.github.io/coil/), [Haze](https://github.com/chrisbanes/haze), [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor), [LRCLIB](https://lrclib.net/), and [ONNX Runtime](https://onnxruntime.ai/).

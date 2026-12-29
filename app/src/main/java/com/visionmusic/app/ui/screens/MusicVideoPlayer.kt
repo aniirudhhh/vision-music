@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -96,8 +97,15 @@ fun MusicVideoSurface(
     }
 
     var firstFrameRendered by remember(videoPlayer) { mutableStateOf(false) }
-    var firstFrameCount by remember(videoPlayer) { mutableStateOf(0) }
+    var firstFrameCount by remember(videoPlayer) { mutableIntStateOf(0) }
+    var retryAttempt by remember(videoPlayer) { mutableIntStateOf(0) }
+    var retryNonce by remember(videoPlayer) { mutableIntStateOf(0) }
     var textureViewRef by remember(videoPlayer) { mutableStateOf<TextureView?>(null) }
+
+    LaunchedEffect(videoId) {
+        retryAttempt = 0
+        retryNonce = 0
+    }
     var currentVideoAspect by remember(videoPlayer) { mutableStateOf(videoAspectCache[videoId] ?: (16f / 9f)) }
     var letterboxZoom by remember(videoPlayer) { mutableStateOf(letterboxZoomCache[videoId] ?: 1f) }
 
@@ -204,9 +212,25 @@ fun MusicVideoSurface(
                 val failedId = videoPlayer.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
                 android.util.Log.w("VisionVideo", "Video playback error on $failedId: ${error.errorCodeName} - ${error.message}")
                 if (failedId != currentVideoId) return
-                val isTransientIo = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                if (!isTransientIo) {
+
+                val isRecoverable =
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+
+                // Auto-refresh expired/403 signed googlevideo URLs mid-stream instead of freezing!
+                if (isRecoverable && retryAttempt < 2) {
+                    android.util.Log.d("VisionVideo", "Recovering video $failedId (attempt ${retryAttempt + 1}) with fresh URL")
+                    AudioStreamExtractor.invalidateVideo(failedId)
+                    currentOnLoading(true)
+                    retryAttempt += 1
+                    retryNonce += 1
+                    return
+                }
+
+                // Never poison a track that already rendered video frames cleanly.
+                if (!isRecoverable && !firstFrameRendered) {
                     AudioStreamExtractor.markVideoUnavailable(failedId)
                 }
                 currentOnLoading(false)
@@ -249,20 +273,25 @@ fun MusicVideoSurface(
     }
 
     // Resolve the real Official Music Video (never a static square cover Art Track!)
-    LaunchedEffect(videoId, maxHeight) {
-        firstFrameRendered = false
-        letterboxZoom = letterboxZoomCache[videoId] ?: 1f
-        currentVideoAspect = videoAspectCache[videoId] ?: (16f / 9f)
+    LaunchedEffect(videoId, maxHeight, retryNonce) {
+        val isRetry = retryNonce > 0
+        if (!isRetry) {
+            firstFrameRendered = false
+            letterboxZoom = letterboxZoomCache[videoId] ?: 1f
+            currentVideoAspect = videoAspectCache[videoId] ?: (16f / 9f)
+        }
         videoPlayer.stop()
         videoPlayer.clearMediaItems()
         textureViewRef?.post { applyCropTransform(textureViewRef) }
         currentOnLoading(true)
+        if (isRetry) delay(450L)
         val stream = AudioStreamExtractor.resolveMusicVideoForSong(
             songId = videoId,
             title = title,
             artist = artist,
             isAlreadyVideo = isAlreadyVideo,
             maxHeight = maxHeight,
+            skipCache = isRetry,
         )
         if (currentVideoId != videoId) return@LaunchedEffect
         if (stream == null) {
@@ -296,7 +325,8 @@ fun MusicVideoSurface(
             if (videoPlayer.playWhenReady != shouldPlay) {
                 videoPlayer.playWhenReady = shouldPlay
             }
-            if (videoPlayer.playbackState == Player.STATE_READY || videoPlayer.playbackState == Player.STATE_BUFFERING) {
+            // Never seek while STATE_BUFFERING — aborting in-flight chunks causes permanent freeze loops on slow networks.
+            if (videoPlayer.playbackState == Player.STATE_READY) {
                 val audioPos = currentAudioPos()
                 val videoPos = videoPlayer.currentPosition
                 val drift = audioPos - videoPos

@@ -67,6 +67,7 @@ fun MusicContextMenuSheet(
     item: MusicShelfItem,
     isLiked: Boolean = false,
     isCurrentTrack: Boolean = false,
+    isPinnedToSpeedDial: Boolean = false,
     isInQueue: Boolean = false,
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
@@ -77,6 +78,7 @@ fun MusicContextMenuSheet(
     onAddToQueue: () -> Unit,
     onStartRadio: () -> Unit,
     onToggleLike: () -> Unit = {},
+    onTogglePinSpeedDial: (() -> Unit)? = null,
     onDownloadAction: (() -> Unit)? = null,
     onAddToPlaylist: (playlistId: String) -> Unit = {},
     onCreatePlaylistAndAdd: (playlistName: String) -> Unit = {},
@@ -295,6 +297,16 @@ fun MusicContextMenuSheet(
                 ) {
                     onToggleLike()
                     onDismiss()
+                }
+                if (onTogglePinSpeedDial != null) {
+                    MenuActionRow(
+                        icon = if (isPinnedToSpeedDial) MusicIcons.PinOff else MusicIcons.Pin,
+                        label = if (isPinnedToSpeedDial) "Unpin from Speed dial" else "Pin to Speed dial",
+                        tint = if (isPinnedToSpeedDial) palette.accent else palette.textPrimary,
+                    ) {
+                        onTogglePinSpeedDial()
+                        onDismiss()
+                    }
                 }
                 if (onDownloadAction != null) {
                     val dlLabel = when {

@@ -223,6 +223,7 @@ class MusicPlayerHost(
     fun addToQueue(song: SongItem) = MusicPlayerEngine.addToQueue(context, song)
     fun playAtIndex(index: Int) = MusicPlayerEngine.playAtIndex(index)
     fun removeFromQueue(index: Int) = MusicPlayerEngine.removeFromQueue(index)
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) = MusicPlayerEngine.moveQueueItem(fromIndex, toIndex)
     fun togglePlayback() = MusicPlayerEngine.togglePlayback()
     fun skipNext() = MusicPlayerEngine.skipNext()
     fun skipPrevious() = MusicPlayerEngine.skipPrevious()

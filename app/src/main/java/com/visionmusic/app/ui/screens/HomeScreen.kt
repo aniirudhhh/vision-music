@@ -122,6 +122,7 @@ fun HomeScreen(
     errorMessage: String?,
     currentSong: SongItem?,
     isPlaying: Boolean,
+    pinnedIds: Set<String> = emptySet(),
     bottomPadding: Dp,
     onChipSelect: (MusicChip?) -> Unit,
     onMoodClick: (MoodTile) -> Unit,
@@ -384,6 +385,7 @@ fun HomeScreen(
                                         shelf = shelf,
                                         currentSong = currentSong,
                                         isPlaying = isPlaying,
+                                        pinnedIds = pinnedIds,
                                         onItemClick = { onItemClick(it, shelf.title) },
                                         onItemMenu = { onItemMenu(it, shelf.title) },
                                         onRandomSong = {
@@ -527,6 +529,7 @@ private fun SpeedDialShelf(
     shelf: MusicShelf,
     currentSong: SongItem?,
     isPlaying: Boolean,
+    pinnedIds: Set<String> = emptySet(),
     onItemClick: (MusicShelfItem) -> Unit,
     onItemMenu: (MusicShelfItem) -> Unit,
     onRandomSong: suspend () -> RandomPick? = { null },
@@ -610,6 +613,24 @@ private fun SpeedDialShelf(
                                                 ),
                                             ),
                                     )
+                                    if (item.id in pinnedIds) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.65f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = MusicIcons.Pin,
+                                                contentDescription = "Pinned",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(11.dp),
+                                            )
+                                        }
+                                    }
                                     if (isCurrent) {
                                         Box(
                                             modifier = Modifier

@@ -22,6 +22,8 @@ import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.Music
 import com.composables.icons.lucide.Pause
+import com.composables.icons.lucide.Pin
+import com.composables.icons.lucide.PinOff
 import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Radio
@@ -70,6 +72,8 @@ object MusicIcons {
     val Plus: ImageVector get() = Lucide.Plus
     val Check: ImageVector get() = Lucide.Check
     val Mic: ImageVector get() = Lucide.Mic
+    val Pin: ImageVector get() = Lucide.Pin
+    val PinOff: ImageVector get() = Lucide.PinOff
     val Moon: ImageVector get() = Lucide.Moon
     val Headphones: ImageVector get() = Lucide.Headphones
     val Flame: ImageVector get() = Lucide.Flame

@@ -920,6 +920,30 @@ object MusicPlayerEngine {
         prefetchNextTrack()
     }
 
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        if (fromIndex !in queue.indices || toIndex !in queue.indices) return
+        val updated = queue.toMutableList()
+        val moved = updated.removeAt(fromIndex)
+        updated.add(toIndex, moved)
+        currentIndex = when {
+            currentIndex == fromIndex -> toIndex
+            fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
+            fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
+            else -> currentIndex
+        }
+        queue = updated
+        if (isMixing) {
+            val nextIdx = resolveNextIndex()
+            val nextId = nextIdx?.let { queue.getOrNull(it)?.id }
+            if (nextId != activeMixTargetSongId) cancelActiveMix()
+        } else {
+            invalidateStagedMix()
+        }
+        persistSession()
+        prefetchNextTrack()
+    }
+
     private fun restoreSessionIfNeeded() {
         if (restoredFromSession || currentSong != null) return
         restoredFromSession = true
@@ -1189,6 +1213,7 @@ object MusicPlayerEngine {
                     durationSec = item.durationSec,
                     preferJioSaavn = preferJioSaavn,
                     preferOpus = preferHighQualityOpus,
+                    isVideo = item.isVideo,
                 )
                 if (resolved == null) {
                     if (currentSong?.id == item.id) {
@@ -1286,6 +1311,7 @@ object MusicPlayerEngine {
                     durationSec = nextSong.durationSec,
                     preferJioSaavn = preferJioSaavn,
                     preferOpus = preferHighQualityOpus,
+                    isVideo = nextSong.isVideo,
                 )
                 if (resolved != null && resolveNextIndex() == nextIdx) {
                     prefetchedNextSongId = nextSong.id

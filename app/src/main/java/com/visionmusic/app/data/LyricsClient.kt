@@ -298,7 +298,7 @@ object LyricsClient {
                 bestCand = c
             }
         }
-        return if (bestCand != null && bestScore >= 55) bestCand to bestScore else null
+        return if (bestCand != null && bestScore >= 85) bestCand to bestScore else null
     }
 
     internal fun scoreCandidate(
@@ -352,7 +352,8 @@ object LyricsClient {
         val effectiveCoverage = maxOf(bestTitleCoverage, fullCoverage)
 
         // HARD REJECT: candidate track name must substantially appear in the video title
-        if (effectiveCoverage < 0.60) return -1000
+        if (effectiveCoverage < 0.80) return -1000
+        if (candTrackTokens.size >= 2 && bestTitleF1 < 0.72 && !exactTrackMatch) return -1000
 
         var score = (effectiveCoverage * 40.0 + bestTitleF1 * 30.0).toInt()
         if (exactTrackMatch) score += 20
@@ -386,41 +387,41 @@ object LyricsClient {
             }
         }
 
-        // Require artist match OR near-exact title match so random single-word matches never pass
-        if (!artistMatched && bestTitleF1 < 0.70 && !exactTrackMatch) {
+        // Strict artist + exactness requirement so wrong songs never pass
+        if (!artistMatched && !(exactTrackMatch && videoDurationSec > 0L && candidate.durationSec > 0.0 &&
+                abs(candidate.durationSec - videoDurationSec.toDouble()) <= 6.0)
+        ) {
             return -1000
         }
 
-        // 3. Duration tolerance (critical to prevent matching wrong songs or tech vlogs!)
+        // Strict duration tolerance (prevents matching unrelated songs with similar titles)
         if (videoDurationSec > 0L && candidate.durationSec > 0.0) {
             val diff = abs(candidate.durationSec - videoDurationSec.toDouble())
-            val maxAllowed = if (artistMatched && exactTrackMatch) 75.0 else 45.0
+            val maxAllowed = if (artistMatched && exactTrackMatch) 20.0 else 12.0
             if (diff > maxAllowed) {
                 return -1000
             }
             score += when {
                 diff <= 3.0 -> 30
-                diff <= 8.0 -> 22
-                diff <= 18.0 -> 12
-                diff <= 35.0 -> 4
-                else -> -12
+                diff <= 7.0 -> 20
+                diff <= 12.0 -> 10
+                else -> 0
             }
         } else if (!artistMatched) {
-            // Without duration we must be extra strict
-            score -= 15
+            return -1000
         }
 
-        // 4. Version modifier consistency (avoid returning karaoke/instrumental/remix for studio songs)
+        // Hard-reject mismatched version tags (karaoke/instrumental/remix/cover/lofi/slowed)
         val rawTitleLower = videoTitle.lowercase()
         val candMetaLower = "${candidate.trackName} ${candidate.artistName}".lowercase()
         if (candidate.instrumental && !rawTitleLower.contains("instrumental") && !rawTitleLower.contains("karaoke")) {
-            score -= 45
+            return -1000
         }
         for (mod in VERSION_MODIFIERS) {
             val inVideo = rawTitleLower.contains(mod)
             val inCand = candMetaLower.contains(mod)
             if (inCand && !inVideo) {
-                score -= 28
+                return -1000
             } else if (inCand && inVideo) {
                 score += 10
             }

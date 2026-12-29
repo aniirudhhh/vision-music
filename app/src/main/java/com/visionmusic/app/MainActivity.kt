@@ -124,7 +124,11 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val parsed = when (intent.action) {
             Intent.ACTION_VIEW -> YouTubeLinkParser.parseUri(intent.data)
-            Intent.ACTION_SEND -> YouTubeLinkParser.parseFromText(intent.getStringExtra(Intent.EXTRA_TEXT))
+            Intent.ACTION_SEND -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                YouTubeLinkParser.parseFromText(sharedText)
+            }
             else -> null
         }
         if (parsed != null) {
@@ -189,6 +193,7 @@ private fun VisionMusicRoot(
     }
 
     var activeTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library
+    var searchFocusTrigger by remember { mutableIntStateOf(0) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var dismissedPlayerByDrag by remember { mutableStateOf(false) }
     var showProfileSheet by remember { mutableStateOf(false) }
@@ -279,6 +284,11 @@ private fun VisionMusicRoot(
         if (index == 0 && activeTab == 0) {
             scope.launch { homeListState.animateScrollToItem(0) }
         }
+        // Smart one-handed Search:
+        // 1st tap opens Search cleanly; re-tapping Search while already on Search opens the keyboard.
+        if (index == 1 && activeTab == 1 && detailTarget == null && activeLocalPlaylist == null && activeLibrarySection == null) {
+            searchFocusTrigger += 1
+        }
         detailTarget = null
         detailData = null
         activeLocalPlaylist = null
@@ -288,6 +298,9 @@ private fun VisionMusicRoot(
     }
 
     // ---- Main Home state (BitChord architecture) ----
+    var pinnedSpeedDial by remember { mutableStateOf(MusicLibraryStore.loadPinnedSpeedDialItems()) }
+    val pinnedSpeedDialIds = remember(pinnedSpeedDial) { pinnedSpeedDial.mapTo(HashSet()) { it.id } }
+    var ytSpeedDialPool by remember { mutableStateOf<List<MusicShelfItem>>(emptyList()) }
     var homeChips by remember { mutableStateOf<List<MusicChip>>(emptyList()) }
     var homeShelves by remember { mutableStateOf<List<MusicShelf>>(emptyList()) }
     var homeContinuation by remember { mutableStateOf<String?>(null) }
@@ -381,17 +394,29 @@ private fun VisionMusicRoot(
         }
     }
 
-    fun promoteSpeedDial(raw: List<MusicShelf>): List<MusicShelf> {
+    fun promoteSpeedDial(raw: List<MusicShelf>, updateYtPool: Boolean = false): List<MusicShelf> {
         if (raw.isEmpty()) return raw
         val existingIdx = raw.indexOfFirst { isSpeedDialTitle(it.title) && it.items.isNotEmpty() }
         val leadSource = if (existingIdx >= 0) raw[existingIdx] else raw.first()
         val remaining = if (existingIdx >= 0) raw.filterIndexed { i, _ -> i != existingIdx } else raw.drop(1)
         if (existingIdx < 0 && leadSource.items.size < 6) return raw
 
-        // Ensure Speed Dial always fills up to 3 full 3×3 pages (27 unique items) when available
+        val ytBase = if (updateYtPool || ytSpeedDialPool.isEmpty()) {
+            leadSource.items.also { ytSpeedDialPool = it }
+        } else {
+            ytSpeedDialPool
+        }
+
+        // 1. User-pinned Speed Dial items ALWAYS come first in your exact order.
+        // 2. Remaining slots fill strictly from YouTube Music's Speed Dial / Quick Picks pool.
         val seenIds = HashSet<String>()
         val collected = mutableListOf<MusicShelfItem>()
-        leadSource.items.forEach { if (seenIds.add(it.id)) collected.add(it) }
+        pinnedSpeedDial.forEach { pinned ->
+            if (seenIds.add(pinned.id)) {
+                collected.add(pinned)
+            }
+        }
+        ytBase.forEach { if (seenIds.add(it.id)) collected.add(it) }
         if (collected.size < 27) {
             for (shelf in remaining) {
                 for (item in shelf.items) {
@@ -429,7 +454,7 @@ private fun VisionMusicRoot(
                 if (dedupedCore.isNotEmpty() || !refreshing) {
                     homeSeenTitles.clear()
                     homeSeenTitles.addAll(freshSeen)
-                    homeShelves = promoteSpeedDial(dedupedCore)
+                    homeShelves = promoteSpeedDial(dedupedCore, updateYtPool = true)
                 }
             } else if (homeShelves.isEmpty()) {
                 homeError = "Couldn't load music"
@@ -666,24 +691,36 @@ private fun VisionMusicRoot(
         ArtworkColorExtractor.loadBlurredBackdrop(appCtx, heroUrl)
     }
 
+    var deepLinkJob by remember { mutableStateOf<Job?>(null) }
+
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
+        // Consume immediately, then run async work on `scope` (NOT inside LaunchedEffect)
+        // so clearing `pendingDeepLink` never cancels metadata fetching or playback!
         onConsumeDeepLink()
+        deepLinkJob?.cancel()
         showSettingsScreen = false
+        showAutoMixSettings = false
+        showPlaybackOptionsSheet = false
         showAccountScreen = false
         showYtLogin = false
         showProfileSheet = false
+        menuItem = null
+        menuFromPlaylistId = null
         when (link) {
             is YouTubeDeepLink.Song -> {
-                val meta = YouTubeMusicClient.fetchSongMetadata(link.videoId)
-                    ?: com.visionmusic.app.data.SongItem(
-                        id = link.videoId,
-                        title = "Loading track…",
-                        artist = "YouTube Music",
-                    )
-                playerHost.playRadio(meta)
-                dismissedPlayerByDrag = false
-                showNowPlaying = true
+                deepLinkJob = scope.launch {
+                    val meta = YouTubeMusicClient.fetchSongMetadata(link.videoId)
+                        ?: com.visionmusic.app.data.SongItem(
+                            id = link.videoId,
+                            title = "Shared track",
+                            artist = "YouTube Music",
+                            isVideo = true,
+                        )
+                    playerHost.playRadio(meta)
+                    dismissedPlayerByDrag = false
+                    showNowPlaying = true
+                }
             }
             is YouTubeDeepLink.Playlist -> {
                 showNowPlaying = false
@@ -768,6 +805,7 @@ private fun VisionMusicRoot(
                         errorMessage = activeError,
                         currentSong = playerHost.currentSong,
                         isPlaying = playerHost.isPlaying,
+                        pinnedIds = pinnedSpeedDialIds,
                         bottomPadding = bottomContentPadding,
                         onChipSelect = { selectHomeChip(it) },
                         onMoodClick = { mood ->
@@ -803,6 +841,7 @@ private fun VisionMusicRoot(
 
                     1 -> SearchScreen(
                         bottomPadding = bottomContentPadding,
+                        focusRequestNonce = searchFocusTrigger,
                         onPlaySong = { song, q -> playerHost.playSong(song, q) },
                         onOpenItem = { item -> openDetail(item) },
                         onItemMenu = { item ->
@@ -1368,6 +1407,7 @@ private fun VisionMusicRoot(
                 item = item,
                 isLiked = playerHost.isLiked(song.id),
                 isCurrentTrack = isCurrent,
+                isPinnedToSpeedDial = item.id in pinnedSpeedDialIds,
                 isInQueue = queueIdx >= 0,
                 isDownloaded = downloadedTracks.any { it.song.id == song.id },
                 isDownloading = activeDownloadsMap[song.id]?.let { it.error == null } == true,
@@ -1387,6 +1427,18 @@ private fun VisionMusicRoot(
                 onAddToQueue = { playerHost.addToQueue(song) },
                 onStartRadio = { playerHost.playRadio(song) },
                 onToggleLike = { playerHost.toggleLike(song.id, song) },
+                onTogglePinSpeedDial = {
+                    val updated = if (item.id in pinnedSpeedDialIds) {
+                        pinnedSpeedDial.filterNot { it.id == item.id }
+                    } else {
+                        (pinnedSpeedDial + item).distinctBy { it.id }.take(26)
+                    }
+                    pinnedSpeedDial = updated
+                    MusicLibraryStore.savePinnedSpeedDialItems(updated)
+                    if (homeShelves.isNotEmpty()) {
+                        homeShelves = promoteSpeedDial(homeShelves)
+                    }
+                },
                 onDownloadAction = if (item.kind == ShelfItemKind.SONG) {
                     {
                         when {

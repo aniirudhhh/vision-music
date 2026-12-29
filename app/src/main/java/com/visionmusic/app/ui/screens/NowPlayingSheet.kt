@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -195,7 +196,14 @@ fun NowPlayingScreen(
             }
         }
     }
-    val showVideoMode = wantVideoMode && videoAvailable != false
+    // Never keep trying video on the next song when the current song has no video available.
+    LaunchedEffect(song.id, wantVideoMode, videoAvailable) {
+        if (wantVideoMode && videoAvailable == false) {
+            host.preferVideoMode = false
+        }
+    }
+
+    val showVideoMode = wantVideoMode && videoAvailable == true
     LaunchedEffect(videoUnavailableMsg) {
         if (videoUnavailableMsg != null) {
             kotlinx.coroutines.delay(2_200L)
@@ -320,8 +328,9 @@ fun NowPlayingScreen(
 
     LaunchedEffect(activeLyricIndex, activePane, host.autoScrollLyrics) {
         if (host.autoScrollLyrics && activePane == 1 && activeLyricIndex >= 0 && syncedLines.isNotEmpty()) {
-            val targetScroll = (activeLyricIndex - 2).coerceAtLeast(0)
-            lyricsListState.animateScrollToItem(targetScroll)
+            // `contentPadding.top` is already set to half viewport height (`centerPad`), so
+            // `scrollOffset = 0` places the active line right at vertical center.
+            lyricsListState.animateScrollToItem(index = activeLyricIndex, scrollOffset = 0)
         }
     }
 
@@ -409,8 +418,9 @@ fun NowPlayingScreen(
         // Full-bleed edge-to-edge top video hero banner with a silky GPU-masked backdrop feather
         // (uses the exact same pre-blurred ImageBitmap so there is ZERO hard line and ZERO live blur lag).
         val showHeroVideo = showVideoMode && activePane == 0
-        DisposableEffect(view, showHeroVideo, host.keepScreenOnVideo) {
-            view.keepScreenOn = showHeroVideo && host.keepScreenOnVideo
+        // Keep the screen awake strictly while an actual video frame is playing on screen.
+        DisposableEffect(view, showHeroVideo, videoFrameReady, host.keepScreenOnVideo) {
+            view.keepScreenOn = showHeroVideo && videoFrameReady && host.keepScreenOnVideo
             onDispose { view.keepScreenOn = false }
         }
         AnimatedVisibility(
@@ -809,6 +819,7 @@ fun NowPlayingScreen(
                                 host = host,
                                 onTrackClick = { idx -> host.playAtIndex(idx) },
                                 onRemoveClick = { idx -> host.removeFromQueue(idx) },
+                                onMoveItem = { from, to -> host.moveQueueItem(from, to) },
                                 onSaveQueue = if (onSaveQueueAsPlaylist != null && host.queue.isNotEmpty()) {
                                     { onSaveQueueAsPlaylist(host.queue) }
                                 } else null,
@@ -1487,7 +1498,7 @@ private fun AudioVideoSwitcher(
         modifier = Modifier
             .height(34.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.11f))
+            .background(Color.White.copy(alpha = 0.08f))
             .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1518,15 +1529,22 @@ private fun SwitcherSegment(
     onClick: () -> Unit,
 ) {
     val textColor = when {
-        selected -> Color.Black
+        selected -> Color.White
         !enabled -> Color.White.copy(alpha = 0.30f)
-        else -> Color.White.copy(alpha = 0.72f)
+        else -> Color.White.copy(alpha = 0.68f)
     }
     Row(
         modifier = Modifier
             .height(28.dp)
             .clip(CircleShape)
-            .background(if (selected) Color.White else Color.Transparent)
+            .background(if (selected) Color.White.copy(alpha = 0.24f) else Color.Transparent)
+            .then(
+                if (selected) {
+                    Modifier.border(0.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1534,7 +1552,7 @@ private fun SwitcherSegment(
     ) {
         if (loading) {
             CircularProgressIndicator(
-                color = Color.Black,
+                color = Color.White,
                 strokeWidth = 1.6.dp,
                 modifier = Modifier.size(11.dp),
             )
@@ -1624,9 +1642,18 @@ private fun QueuePane(
     host: MusicPlayerHost,
     onTrackClick: (Int) -> Unit,
     onRemoveClick: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
     onSaveQueue: (() -> Unit)? = null,
     onClearUpcoming: (() -> Unit)? = null,
 ) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { 62.dp.toPx() }
+    val latestOnMove by rememberUpdatedState(onMoveItem)
+    val latestQueueSize by rememberUpdatedState(host.queue.size)
+    var draggingIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
     var savedFeedback by remember { mutableStateOf(false) }
     LaunchedEffect(savedFeedback) {
         if (savedFeedback) {
@@ -1718,21 +1745,42 @@ private fun QueuePane(
             }
         }
         LazyColumn(
+            userScrollEnabled = draggingIndex == null,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            itemsIndexed(host.queue, key = { idx, t -> "${t.id}_$idx" }) { idx, item ->
+            itemsIndexed(
+                host.queue,
+                key = { idx, t ->
+                    if (host.queue.indexOfFirst { it.id == t.id } == idx) t.id else "${t.id}_dup_$idx"
+                },
+            ) { idx, item ->
                 val isCurrent = idx == host.currentIndex
+                val isDragging = draggingIndex == idx
                 val isWide = YouTubeMusicClient.isWideThumbnail(item.artworkUrl, item.isVideo)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationY = dragOffsetY
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                            }
+                        }
                         .clip(RoundedCornerShape(VisionRadius.md))
-                        .background(if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-                        .clickable { onTrackClick(idx) }
+                        .background(
+                            when {
+                                isDragging -> Color.White.copy(alpha = 0.22f)
+                                isCurrent -> Color.White.copy(alpha = 0.14f)
+                                else -> Color.Transparent
+                            },
+                        )
+                        .clickable(enabled = draggingIndex == null) { onTrackClick(idx) }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1794,6 +1842,73 @@ private fun QueuePane(
                             )
                         }
                     }
+                    // 2x3 grip handle for smooth drag-and-drop queue reordering
+                    Box(
+                        modifier = Modifier
+                            .size(width = 28.dp, height = 38.dp)
+                            .pointerInput(item.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        val startIdx = host.queue.indexOfFirst { it.id == item.id }
+                                        if (startIdx >= 0) {
+                                            draggingIndex = startIdx
+                                            dragOffsetY = 0f
+                                            if (host.hapticsEnabled) {
+                                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingIndex = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingIndex = null
+                                        dragOffsetY = 0f
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val cur = draggingIndex ?: return@detectVerticalDragGestures
+                                        dragOffsetY += dragAmount
+                                        val threshold = rowHeightPx * 0.6f
+                                        val maxIdx = (latestQueueSize - 1).coerceAtLeast(0)
+                                        if (dragOffsetY > threshold && cur < maxIdx) {
+                                            latestOnMove(cur, cur + 1)
+                                            draggingIndex = cur + 1
+                                            dragOffsetY -= rowHeightPx
+                                            if (host.hapticsEnabled) {
+                                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
+                                            }
+                                        } else if (dragOffsetY < -threshold && cur > 0) {
+                                            latestOnMove(cur, cur - 1)
+                                            draggingIndex = cur - 1
+                                            dragOffsetY += rowHeightPx
+                                            if (host.hapticsEnabled) {
+                                                runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                            repeat(3) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                                    repeat(2) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(3.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Color.White.copy(alpha = if (isDragging) 0.9f else 0.42f),
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1832,12 +1947,19 @@ private fun LyricsPane(
         }
 
         syncedLines.isNotEmpty() -> {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 26.dp, vertical = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val centerPad = (maxHeight / 2 - 28.dp).coerceAtLeast(100.dp)
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 26.dp,
+                        end = 26.dp,
+                        top = centerPad,
+                        bottom = centerPad,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 itemsIndexed(syncedLines, key = { idx, line -> "${line.timeMs}_$idx" }) { idx, line ->
                     val isActive = idx == activeIndex
                     val isPast = activeIndex >= 0 && idx < activeIndex
@@ -1880,6 +2002,7 @@ private fun LyricsPane(
                             modifier = Modifier.padding(top = 12.dp),
                         )
                     }
+                }
                 }
             }
         }

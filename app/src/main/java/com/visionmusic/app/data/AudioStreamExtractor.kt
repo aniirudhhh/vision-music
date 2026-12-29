@@ -117,6 +117,17 @@ object AudioStreamExtractor {
         }
     }
 
+    /** Drops cached signed video URLs for [songId] without falsely marking the track unavailable. */
+    fun invalidateVideo(songId: String) {
+        if (songId.isBlank()) return
+        val omvId = resolvedVideoIds[songId]
+        videoCache.keys.filter {
+            it.startsWith("mv_${songId}_") ||
+                it.startsWith("${songId}_") ||
+                (omvId != null && it.startsWith("${omvId}_"))
+        }.forEach { videoCache.remove(it) }
+    }
+
     fun markVideoUnavailable(songId: String) {
         if (songId.isBlank()) return
         videoAvailability[songId] = false
@@ -143,17 +154,22 @@ object AudioStreamExtractor {
         artist: String,
         isAlreadyVideo: Boolean,
         maxHeight: Int = 720,
+        skipCache: Boolean = false,
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         init()
         val cacheKey = "mv_${songId}_$maxHeight"
-        videoCache[cacheKey]?.let { cached ->
-            if (!isStreamExpired(cached.url)) return@withContext cached
-            videoCache.remove(cacheKey)
+        if (!skipCache) {
+            videoCache[cacheKey]?.let { cached ->
+                if (!isStreamExpired(cached.url)) return@withContext cached
+                videoCache.remove(cacheKey)
+            }
+        } else {
+            invalidateVideo(songId)
         }
 
         // 1. If the playing track is already a real music video, try it first
         if (isAlreadyVideo) {
-            val direct = resolveVideoOnly(songId, maxHeight = maxHeight)
+            val direct = resolveVideoOnly(songId, maxHeight = maxHeight, skipCache = skipCache)
             if (direct != null && direct.width > direct.height) {
                 videoCache[cacheKey] = direct
                 videoAvailability[songId] = true
@@ -163,11 +179,11 @@ object AudioStreamExtractor {
         }
 
         // 2. Otherwise search YouTube Music Videos filter for the real 16:9 Official Music Video
-        val targetVideoId = resolvedVideoIds[songId]
+        val targetVideoId = (if (!skipCache) resolvedVideoIds[songId] else null)
             ?: YouTubeMusicClient.findMusicVideoId(title = title, artist = artist, fallbackVideoId = songId)
         if (!targetVideoId.isNullOrBlank()) {
             resolvedVideoIds[songId] = targetVideoId
-            val omvStream = resolveVideoOnly(targetVideoId, maxHeight = maxHeight)
+            val omvStream = resolveVideoOnly(targetVideoId, maxHeight = maxHeight, skipCache = skipCache)
             if (omvStream != null) {
                 videoCache[cacheKey] = omvStream
                 videoAvailability[songId] = true
@@ -176,7 +192,7 @@ object AudioStreamExtractor {
         }
 
         // 3. Last resort: only accept songId's own stream if it is genuinely landscape (never a static 720x720 cover!)
-        val directLandscape = resolveVideoOnly(songId, maxHeight = maxHeight)
+        val directLandscape = resolveVideoOnly(songId, maxHeight = maxHeight, skipCache = skipCache)
             ?.takeIf { it.width > it.height }
         if (directLandscape != null) {
             videoCache[cacheKey] = directLandscape
@@ -208,11 +224,16 @@ object AudioStreamExtractor {
     suspend fun resolveVideoOnly(
         videoId: String,
         maxHeight: Int = 720,
+        skipCache: Boolean = false,
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         init()
         val key = "${videoId}_$maxHeight"
-        videoCache[key]?.let { cached ->
-            if (!isStreamExpired(cached.url)) return@withContext cached
+        if (!skipCache) {
+            videoCache[key]?.let { cached ->
+                if (!isStreamExpired(cached.url)) return@withContext cached
+                videoCache.remove(key)
+            }
+        } else {
             videoCache.remove(key)
         }
 
@@ -260,9 +281,11 @@ object AudioStreamExtractor {
         preferJioSaavn: Boolean = true,
         preferOpus: Boolean = true,
         skipCache: Boolean = false,
+        isVideo: Boolean = false,
     ): ResolvedAudioStream? = withContext(Dispatchers.IO) {
         init()
-        val cacheKey = "${if (preferJioSaavn) "js" else "yt"}_${if (preferOpus) "op" else "aac"}_$videoId"
+        val useSaavn = preferJioSaavn && !isVideo && title.isNotBlank()
+        val cacheKey = "${if (useSaavn) "js" else "yt"}_${if (preferOpus) "op" else "aac"}_$videoId"
         if (!skipCache) {
             cache[cacheKey]?.let { cached ->
                 if (!isStreamExpired(cached.url)) return@withContext cached
@@ -271,8 +294,8 @@ object AudioStreamExtractor {
             }
         }
 
-        // 1. Primary source: JioSaavn 320 kbps AAC (only when metadata is available)
-        if (preferJioSaavn && title.isNotBlank()) {
+        // 1. Primary source: JioSaavn 320 kbps AAC (skipped for music videos so audio always matches videoId)
+        if (useSaavn) {
             val saavn = JioSaavnClient.resolveBestStream(
                 title = title,
                 artist = artist,

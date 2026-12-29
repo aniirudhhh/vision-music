@@ -61,10 +61,13 @@ object JioSaavnClient {
         val rawPrimaryArtist = YouTubeMusicClient.extractPrimaryArtistName(artist)
         val cleanArtist = if (LABEL_ARTIST_RE.containsMatchIn(rawPrimaryArtist)) "" else rawPrimaryArtist
 
-        // Try focused "title artist" first; fall back to "title" alone when artist is noisy/missing
+        // Only fall back to bare title search when we have NO real artist (e.g. label/topic channel)
         val queries = buildList {
-            if (cleanArtist.isNotBlank()) add("$cleanTitle $cleanArtist")
-            add(cleanTitle)
+            if (cleanArtist.isNotBlank()) {
+                add("$cleanTitle $cleanArtist")
+            } else {
+                add(cleanTitle)
+            }
         }.distinct()
 
         var picked: Candidate? = null
@@ -117,7 +120,7 @@ object JioSaavnClient {
                 bestOverallScore = bestScore
                 bestOverallTitle = best?.title.orEmpty()
             }
-            if (best != null && bestScore >= 65) {
+            if (best != null && bestScore >= 82) {
                 picked = best
                 break
             }
@@ -161,36 +164,50 @@ object JioSaavnClient {
 
         val common = qt.count { it in ct }
         val coverage = common.toFloat() / qt.size.toFloat()
-        if (coverage < 0.6f) return 0
+        if (coverage < 0.80f) return 0
 
         var score = (coverage * 55).toInt()
-        if (normalizePlain(queryTitle) == normalizePlain(candTitle)) score += 25
-        else if (normalizePlain(candTitle).startsWith(normalizePlain(queryTitle))) score += 12
+        val normQ = normalizePlain(queryTitle)
+        val normC = normalizePlain(candTitle)
+        val exactTitle = normQ == normC
+        if (exactTitle) score += 25
+        else if (normC.startsWith(normQ)) score += 10
 
-        // Avoid wrong version tags (remix/lofi/instrumental/slowed/karaoke/live)
-        val versionTags = listOf("remix", "lofi", "slowed", "reverb", "instrumental", "karaoke", "cover", "8d")
+        // Hard-reject mismatched version tags (remix/lofi/instrumental/slowed/karaoke/cover)
+        val versionTags = listOf("remix", "lofi", "slowed", "reverb", "instrumental", "karaoke", "cover", "8d", "mashup")
         val qLow = queryTitle.lowercase()
         val cLow = candTitle.lowercase()
         for (tag in versionTags) {
-            if ((tag in cLow) != (tag in qLow)) score -= 35
+            if ((tag in cLow) != (tag in qLow)) return 0
         }
 
-        // Artist verification
-        if (queryArtist.isNotBlank() && candArtists.isNotBlank()) {
+        // Strict duration check: reject wrong songs immediately
+        val durDiff = if (queryDurSec > 0 && candDurSec > 0) abs(queryDurSec - candDurSec) else -1L
+        if (durDiff > 10L) return 0
+
+        // Strict artist verification: never let an unrelated song hijack a regional/Bhojpuri track
+        if (queryArtist.isNotBlank()) {
             val qa = normalizeTokens(queryArtist)
             val ca = normalizeTokens(candArtists)
-            val artistHits = qa.count { it in ca }
-            score += if (artistHits > 0) 20 else -18
+            val artistHits = if (qa.isNotEmpty() && ca.isNotEmpty()) qa.count { it in ca } else 0
+            if (artistHits > 0) {
+                score += 22
+            } else if (exactTitle && qt.size >= 3 && durDiff in 0L..3L) {
+                // Rare case: exact multi-word title AND duration within ±3s when artist formatting differs
+                score += 0
+            } else {
+                return 0
+            }
+        } else if (!exactTitle || durDiff !in 0L..5L) {
+            // Without artist info, require exact title AND tight duration match
+            return 0
         }
 
-        // Duration sanity check when known
-        if (queryDurSec > 0 && candDurSec > 0) {
-            val diff = abs(queryDurSec - candDurSec)
+        if (durDiff >= 0L) {
             score += when {
-                diff <= 3 -> 15
-                diff <= 8 -> 8
-                diff <= 15 -> 0
-                else -> -30
+                durDiff <= 3 -> 15
+                durDiff <= 7 -> 8
+                else -> 0
             }
         }
         return score
