@@ -5,7 +5,7 @@
 <h1 align="center">VISION Music</h1>
 
 <p align="center">
-  A clean, AMOLED-first Android music client with high-quality audio, official music videos, synced lyrics, and DJ-style AutoMix transitions.
+  <strong>VISION Music (vision-music)</strong> — An AMOLED-first Android YouTube Music client with high-quality audio, official music videos, synced lyrics, Smart Downloads, and DJ-style AutoMix transitions.
 </p>
 
 <p align="center">
@@ -14,6 +14,14 @@
   </a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-1C1C22?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20%2B%20Media3-1C1C22?style=flat-square" alt="Kotlin Compose + Media3" />
+</p>
+
+<p align="center">
+  <a href="https://vision-yt.netlify.app/music">Website</a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/aniirudhhh/vision-music/releases/latest">Download APK</a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/aniirudhhh/vision-yt">VISION (YouTube client)</a>
 </p>
 
 ---
