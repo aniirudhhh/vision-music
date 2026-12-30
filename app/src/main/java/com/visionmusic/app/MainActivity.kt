@@ -115,6 +115,7 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<YouTubeDeepLink?>(null)
+    private val pendingOpenNowPlaying = mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -122,6 +123,10 @@ class MainActivity : ComponentActivity() {
 
     private fun captureDeepLink(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(com.visionmusic.app.widget.MusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING, false)) {
+            pendingOpenNowPlaying.value = true
+            intent.removeExtra(com.visionmusic.app.widget.MusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING)
+        }
         val parsed = when (intent.action) {
             Intent.ACTION_VIEW -> YouTubeLinkParser.parseUri(intent.data)
             Intent.ACTION_SEND -> {
@@ -163,6 +168,8 @@ class MainActivity : ComponentActivity() {
                 VisionMusicRoot(
                     pendingDeepLink = pendingDeepLink.value,
                     onConsumeDeepLink = { pendingDeepLink.value = null },
+                    pendingOpenNowPlaying = pendingOpenNowPlaying.value,
+                    onConsumeOpenNowPlaying = { pendingOpenNowPlaying.value = false },
                 )
             }
         }
@@ -173,6 +180,8 @@ class MainActivity : ComponentActivity() {
 private fun VisionMusicRoot(
     pendingDeepLink: YouTubeDeepLink? = null,
     onConsumeDeepLink: () -> Unit = {},
+    pendingOpenNowPlaying: Boolean = false,
+    onConsumeOpenNowPlaying: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val palette = MaterialTheme.visionPalette
@@ -209,6 +218,14 @@ private fun VisionMusicRoot(
         val controller = WindowInsetsControllerCompat(window, view)
         controller.isAppearanceLightStatusBars = useDarkSystemIcons
         controller.isAppearanceLightNavigationBars = useDarkSystemIcons
+    }
+    LaunchedEffect(view, showNowPlaying, playerHost.isPlaying, playerHost.currentSong?.id) {
+        if (!showNowPlaying || !playerHost.isPlaying || playerHost.currentSong == null) {
+            view.keepScreenOn = false
+            (view.context as? android.app.Activity)?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            )
+        }
     }
     var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
@@ -692,6 +709,23 @@ private fun VisionMusicRoot(
     }
 
     var deepLinkJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(pendingOpenNowPlaying) {
+        if (!pendingOpenNowPlaying) return@LaunchedEffect
+        onConsumeOpenNowPlaying()
+        if (playerHost.currentSong != null) {
+            showSettingsScreen = false
+            showAutoMixSettings = false
+            showPlaybackOptionsSheet = false
+            showAccountScreen = false
+            showYtLogin = false
+            showProfileSheet = false
+            menuItem = null
+            menuFromPlaylistId = null
+            dismissedPlayerByDrag = false
+            showNowPlaying = true
+        }
+    }
 
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
@@ -1217,6 +1251,10 @@ private fun VisionMusicRoot(
             onTogglePlay = { playerHost.togglePlayback() },
             onNext = { playerHost.skipNext() },
             onOpenNowPlaying = { showNowPlaying = true },
+            showVisualizer = playerHost.showMiniPlayerVisualizer,
+            visualizerStyle = com.visionmusic.app.player.automix.MiniPlayerVisualizerStyle.fromId(
+                playerHost.miniPlayerVisualizerStyle,
+            ),
             interactive = !showNowPlaying,
             modifier = Modifier.align(Alignment.BottomCenter),
         )

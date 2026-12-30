@@ -27,6 +27,8 @@ data class PlaybackPrefs(
     val showQualityLabel: Boolean = true,
     val showTotalDuration: Boolean = false,
     val showHomeGlow: Boolean = true,
+    val showMiniPlayerVisualizer: Boolean = true,
+    val miniPlayerVisualizerStyle: String = "bars",
     val hapticsEnabled: Boolean = true,
     val preferVideoMode: Boolean = false,
     val themePreset: String = "obsidian",
@@ -74,6 +76,8 @@ object MusicLibraryStore {
     private const val KEY_QUALITY_LABEL = "pref_show_quality_label"
     private const val KEY_TOTAL_DUR = "pref_show_total_duration"
     private const val KEY_HOME_GLOW = "pref_show_home_glow"
+    private const val KEY_MINIPLAYER_VISUALIZER = "pref_miniplayer_visualizer"
+    private const val KEY_MINIPLAYER_VISUALIZER_STYLE = "pref_miniplayer_visualizer_style"
     private const val KEY_HAPTICS = "pref_haptics_enabled"
     private const val KEY_VIDEO_MODE = "pref_video_mode"
     private const val KEY_THEME_PRESET = "pref_theme_preset"
@@ -101,10 +105,12 @@ object MusicLibraryStore {
     private const val KEY_UNAVAILABLE_VIDEOS = "unavailable_video_ids_v1"
     private const val KEY_PINNED_SPEED_DIAL = "pinned_speed_dial_v1"
     private const val KEY_PINNED_SPEED_DIAL_ITEMS = "pinned_speed_dial_items_v2"
+    private const val KEY_LYRICS_OFFSETS = "lyrics_offsets_v1"
     private const val MAX_HISTORY = 40
     private const val MAX_RECENT_SEARCHES = 10
     private const val MAX_UNAVAILABLE_VIDEOS = 250
     private const val MAX_PINNED_SPEED_DIAL = 26
+    private const val MAX_LYRICS_OFFSETS = 200
 
     private val json = Json { ignoreUnknownKeys = true }
     private var prefs: SharedPreferences? = null
@@ -167,6 +173,8 @@ object MusicLibraryStore {
             .putBoolean(KEY_QUALITY_LABEL, values.showQualityLabel)
             .putBoolean(KEY_TOTAL_DUR, values.showTotalDuration)
             .putBoolean(KEY_HOME_GLOW, values.showHomeGlow)
+            .putBoolean(KEY_MINIPLAYER_VISUALIZER, values.showMiniPlayerVisualizer)
+            .putString(KEY_MINIPLAYER_VISUALIZER_STYLE, values.miniPlayerVisualizerStyle)
             .putBoolean(KEY_HAPTICS, values.hapticsEnabled)
             .putBoolean(KEY_VIDEO_MODE, values.preferVideoMode)
             .putString(KEY_THEME_PRESET, values.themePreset)
@@ -209,6 +217,8 @@ object MusicLibraryStore {
             showQualityLabel = sp.getBoolean(KEY_QUALITY_LABEL, true),
             showTotalDuration = sp.getBoolean(KEY_TOTAL_DUR, false),
             showHomeGlow = sp.getBoolean(KEY_HOME_GLOW, true),
+            showMiniPlayerVisualizer = sp.getBoolean(KEY_MINIPLAYER_VISUALIZER, true),
+            miniPlayerVisualizerStyle = sp.getString(KEY_MINIPLAYER_VISUALIZER_STYLE, "bars")?.takeIf { it.isNotBlank() } ?: "bars",
             hapticsEnabled = sp.getBoolean(KEY_HAPTICS, true),
             preferVideoMode = sp.getBoolean(KEY_VIDEO_MODE, false),
             themePreset = sp.getString(KEY_THEME_PRESET, "obsidian")?.takeIf { it.isNotBlank() } ?: "obsidian",
@@ -299,5 +309,35 @@ object MusicLibraryStore {
     fun loadPinnedSpeedDial(): List<SongItem> {
         val raw = prefs?.getString(KEY_PINNED_SPEED_DIAL, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<SongItem>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun getLyricsOffsetMs(videoId: String): Long {
+        if (videoId.isBlank()) return 0L
+        return loadLyricsOffsetsMap()[videoId]?.coerceIn(-5_000L, 5_000L) ?: 0L
+    }
+
+    fun setLyricsOffsetMs(videoId: String, offsetMs: Long) {
+        if (videoId.isBlank()) return
+        val sp = prefs ?: return
+        val map = LinkedHashMap<String, Long>(loadLyricsOffsetsMap())
+        val clamped = offsetMs.coerceIn(-5_000L, 5_000L)
+        if (clamped == 0L) {
+            map.remove(videoId)
+        } else {
+            map.remove(videoId)
+            map[videoId] = clamped
+            while (map.size > MAX_LYRICS_OFFSETS) {
+                val oldest = map.keys.firstOrNull() ?: break
+                map.remove(oldest)
+            }
+        }
+        runCatching {
+            sp.edit().putString(KEY_LYRICS_OFFSETS, json.encodeToString(map)).apply()
+        }
+    }
+
+    private fun loadLyricsOffsetsMap(): Map<String, Long> {
+        val raw = prefs?.getString(KEY_LYRICS_OFFSETS, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
     }
 }

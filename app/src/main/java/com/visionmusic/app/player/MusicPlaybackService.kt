@@ -9,8 +9,11 @@ import android.media.AudioAttributes as SysAudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -119,15 +122,28 @@ object MusicPlayerEngine {
 
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var hasAudioFocus: Boolean = false
+    private var resumeOnFocusGain: Boolean = false
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focus ->
         when (focus) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            -> {
+            AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
+                resumeOnFocusGain = false
                 if (isMixing) cancelActiveMix()
                 player?.pause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                val active = player
+                val wasPlaying = active != null && (
+                    active.isPlaying ||
+                        (active.playWhenReady && active.playbackState != Player.STATE_ENDED && active.playbackState != Player.STATE_IDLE)
+                    )
+                // Preserve prior intent across back-to-back transient interruptions (e.g. call + alert)
+                resumeOnFocusGain = wasPlaying || resumeOnFocusGain
+                hasAudioFocus = false
+                if (isMixing) cancelActiveMix()
+                active?.pause()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 if (!isMixing) player?.volume = 0.35f
@@ -135,14 +151,22 @@ object MusicPlayerEngine {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
                 if (!isMixing) player?.volume = 1f
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    appContext?.let(::ensureServiceStarted)
+                    player?.play()
+                }
             }
         }
     }
 
-    private fun requestAudioFocus(): Boolean {
+    internal fun requestAudioFocus(): Boolean {
         val ctx = appContext ?: return true
         val am = audioManager ?: (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).also { audioManager = it }
-        if (hasAudioFocus) return true
+        if (hasAudioFocus) {
+            resumeOnFocusGain = false
+            return true
+        }
         val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 SysAudioAttributes.Builder()
@@ -150,15 +174,32 @@ object MusicPlayerEngine {
                     .setContentType(SysAudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            .setOnAudioFocusChangeListener(focusChangeListener)
+            .setAcceptsDelayedFocusGain(true)
+            .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
             .build()
             .also { audioFocusRequest = it }
-        val granted = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        hasAudioFocus = granted
-        return granted
+        val result = am.requestAudioFocus(req)
+        when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                hasAudioFocus = true
+                resumeOnFocusGain = false
+                return true
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = true
+                return false
+            }
+            else -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = false
+                return false
+            }
+        }
     }
 
-    private fun abandonAudioFocus() {
+    internal fun abandonAudioFocus() {
+        resumeOnFocusGain = false
         val req = audioFocusRequest ?: return
         runCatching { audioManager?.abandonAudioFocusRequest(req) }
         hasAudioFocus = false
@@ -311,6 +352,23 @@ object MusicPlayerEngine {
         get() = showHomeGlowState
         set(value) {
             showHomeGlowState = value
+            persistPrefs()
+        }
+
+    private var showMiniPlayerVisualizerState by mutableStateOf(true)
+    var showMiniPlayerVisualizer: Boolean
+        get() = showMiniPlayerVisualizerState
+        set(value) {
+            showMiniPlayerVisualizerState = value
+            com.visionmusic.app.player.automix.AudioVisualizerTap.setEnabled(value)
+            persistPrefs()
+        }
+
+    private var miniPlayerVisualizerStyleState by mutableStateOf("bars")
+    var miniPlayerVisualizerStyle: String
+        get() = miniPlayerVisualizerStyleState
+        set(value) {
+            miniPlayerVisualizerStyleState = com.visionmusic.app.player.automix.MiniPlayerVisualizerStyle.fromId(value).id
             persistPrefs()
         }
 
@@ -551,6 +609,8 @@ object MusicPlayerEngine {
                 showQualityLabel = showQualityLabelState,
                 showTotalDuration = showTotalDurationState,
                 showHomeGlow = showHomeGlowState,
+                showMiniPlayerVisualizer = showMiniPlayerVisualizerState,
+                miniPlayerVisualizerStyle = miniPlayerVisualizerStyleState,
                 hapticsEnabled = hapticsEnabledState,
                 preferVideoMode = preferVideoModeState,
                 themePreset = themePresetState,
@@ -601,8 +661,10 @@ object MusicPlayerEngine {
                 }
                 active.pause()
                 active.volume = 1f
+                abandonAudioFocus()
             } else {
                 active?.pause()
+                abandonAudioFocus()
             }
             sleepTimerEndMs = 0L
             persistSession()
@@ -675,6 +737,7 @@ object MusicPlayerEngine {
                     if (sleepAtEndOfTrack) {
                         sleepAtEndOfTrack = false
                         player?.pause()
+                        abandonAudioFocus()
                         persistSession()
                         return
                     }
@@ -816,6 +879,7 @@ object MusicPlayerEngine {
             val ctx = context.applicationContext
             val procA = AutoMixAudioProcessor()
             val procB = AutoMixAudioProcessor()
+            procA.visualizerTap = com.visionmusic.app.player.automix.AudioVisualizerTap
             val a = buildDeck(ctx, procA)
             val b = buildDeck(ctx, procB)
             dspA = procA
@@ -964,6 +1028,9 @@ object MusicPlayerEngine {
         showQualityLabelState = savedPrefs.showQualityLabel
         showTotalDurationState = savedPrefs.showTotalDuration
         showHomeGlowState = savedPrefs.showHomeGlow
+        showMiniPlayerVisualizerState = savedPrefs.showMiniPlayerVisualizer
+        miniPlayerVisualizerStyleState = com.visionmusic.app.player.automix.MiniPlayerVisualizerStyle.fromId(savedPrefs.miniPlayerVisualizerStyle).id
+        com.visionmusic.app.player.automix.AudioVisualizerTap.setEnabled(savedPrefs.showMiniPlayerVisualizer)
         hapticsEnabledState = savedPrefs.hapticsEnabled
         preferVideoModeState = savedPrefs.preferVideoMode
         themePresetState = savedPrefs.themePreset
@@ -1032,6 +1099,7 @@ object MusicPlayerEngine {
             repeatMode = repeatMode.name,
         )
         lastSavedAtMs = System.currentTimeMillis()
+        com.visionmusic.app.widget.MusicWidgetUpdater.notifyStateChanged(appContext)
     }
 
     fun togglePlayback() {
@@ -1596,6 +1664,8 @@ object MusicPlayerEngine {
                             ?: (nextStream.durationSec * 1000L).coerceAtLeast(nextSong.durationSec * 1000L)
                         isLoading = false
                         isPlaying = inDeck.isPlaying
+                        outDsp.visualizerTap = null
+                        inDsp.visualizerTap = com.visionmusic.app.player.automix.AudioVisualizerTap
                         onActiveDeckSwapped?.invoke(inDeck)
                         persistSession()
                     }
@@ -1620,6 +1690,8 @@ object MusicPlayerEngine {
                     suppressAutoMixAfterSeek = false
                     recentHistory = (listOf(nextSong) + recentHistory.filterNot { it.id == nextSong.id }).take(40)
                     MusicLibraryStore.saveHistory(recentHistory)
+                    outDsp.visualizerTap = null
+                    inDsp.visualizerTap = com.visionmusic.app.player.automix.AudioVisualizerTap
                     onActiveDeckSwapped?.invoke(inDeck)
                     persistSession()
                 }
@@ -1749,6 +1821,7 @@ object MusicPlayerEngine {
         }
         MusicLibraryStore.saveLiked(likedSongs)
         onRemoteLikeChanged?.invoke(songId, target, nowLiked)
+        com.visionmusic.app.widget.MusicWidgetUpdater.notifyStateChanged(appContext)
         if (com.visionmusic.app.data.YouTubeMusicCookieStore.isConnected.value) {
             scope.launch {
                 val ok = YouTubeMusicClient.setSongLikeStatus(songId, nowLiked)
@@ -1851,6 +1924,28 @@ class MusicPlaybackService : MediaSessionService() {
             override fun hasNextMediaItem(): Boolean = MusicPlayerEngine.canSkipNext
             override fun hasPreviousMediaItem(): Boolean = MusicPlayerEngine.canSkipPrevious
 
+            override fun play() {
+                if (MusicPlayerEngine.requestAudioFocus()) {
+                    super.play()
+                }
+            }
+
+            override fun pause() {
+                MusicPlayerEngine.abandonAudioFocus()
+                super.pause()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady) {
+                    if (MusicPlayerEngine.requestAudioFocus()) {
+                        super.setPlayWhenReady(true)
+                    }
+                } else {
+                    MusicPlayerEngine.abandonAudioFocus()
+                    super.setPlayWhenReady(false)
+                }
+            }
+
             override fun seekToNext() = MusicPlayerEngine.skipNext()
             override fun seekToNextMediaItem() = MusicPlayerEngine.skipNext()
             override fun seekToPrevious() = MusicPlayerEngine.skipPrevious()
@@ -1860,6 +1955,7 @@ class MusicPlaybackService : MediaSessionService() {
         val sessionPlayer = wrapSessionPlayer(exo)
         MusicPlayerEngine.onActiveDeckSwapped = { newDeck ->
             mediaSession?.player = wrapSessionPlayer(newDeck)
+            com.visionmusic.app.widget.MusicWidgetUpdater.notifyStateChanged(this)
         }
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
@@ -1903,6 +1999,53 @@ class MusicPlaybackService : MediaSessionService() {
         }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action != null && action.startsWith("com.visionmusic.app.widget.")) {
+            ensureWidgetForegroundNotification()
+            MusicPlayerEngine.getOrCreatePlayer(this)
+            when (action) {
+                com.visionmusic.app.widget.MusicWidgetUpdater.ACTION_PLAY_PAUSE ->
+                    MusicPlayerEngine.togglePlayback()
+                com.visionmusic.app.widget.MusicWidgetUpdater.ACTION_NEXT ->
+                    MusicPlayerEngine.skipNext()
+                com.visionmusic.app.widget.MusicWidgetUpdater.ACTION_PREV ->
+                    MusicPlayerEngine.skipPrevious()
+                com.visionmusic.app.widget.MusicWidgetUpdater.ACTION_TOGGLE_LIKE -> {
+                    val active = MusicPlayerEngine.currentSong
+                    if (active != null) {
+                        MusicPlayerEngine.toggleLike(active.id, active)
+                    }
+                }
+            }
+            com.visionmusic.app.widget.MusicWidgetUpdater.updateAll(this)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun ensureWidgetForegroundNotification() {
+        ensureNotificationChannel()
+        val song = MusicPlayerEngine.currentSong
+        val launchIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(com.visionmusic.app.widget.MusicWidgetUpdater.EXTRA_OPEN_NOW_PLAYING, true)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vision)
+            .setContentTitle(song?.title?.takeIf { it.isNotBlank() } ?: getString(R.string.app_name))
+            .setContentText(song?.artist?.takeIf { it.isNotBlank() } ?: "Starting playback…")
+            .setContentIntent(launchIntent)
+            .setSilent(true)
+            .setOngoing(true)
+            .build()
+        runCatching { startForeground(WIDGET_FGS_NOTIFICATION_ID, notification) }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1926,5 +2069,6 @@ class MusicPlaybackService : MediaSessionService() {
 
     companion object {
         const val CHANNEL_ID = "vision_music_playback"
+        private const val WIDGET_FGS_NOTIFICATION_ID = 1001
     }
 }

@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">VISION Music</string>
     <string name="notification_channel_name">Music playback</string>
+    <string name="widget_description">Translucent now playing controls with album art</string>
 </resources>

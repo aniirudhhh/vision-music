@@ -100,6 +100,14 @@ class MusicPlayerHost(
         get() = MusicPlayerEngine.showHomeGlow
         set(value) { MusicPlayerEngine.showHomeGlow = value }
 
+    var showMiniPlayerVisualizer: Boolean
+        get() = MusicPlayerEngine.showMiniPlayerVisualizer
+        set(value) { MusicPlayerEngine.showMiniPlayerVisualizer = value }
+
+    var miniPlayerVisualizerStyle: String
+        get() = MusicPlayerEngine.miniPlayerVisualizerStyle
+        set(value) { MusicPlayerEngine.miniPlayerVisualizerStyle = value }
+
     var hapticsEnabled: Boolean
         get() = MusicPlayerEngine.hapticsEnabled
         set(value) { MusicPlayerEngine.hapticsEnabled = value }

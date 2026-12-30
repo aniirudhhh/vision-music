@@ -1,5 +1,6 @@
 package com.visionmusic.app.ui.screens
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -68,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,9 +99,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -111,6 +116,7 @@ import coil3.request.crossfade
 import com.visionmusic.app.R
 import com.visionmusic.app.data.LyricLine
 import com.visionmusic.app.data.LyricsClient
+import com.visionmusic.app.data.MusicLibraryStore
 import com.visionmusic.app.data.SongItem
 import com.visionmusic.app.data.YouTubeMusicClient
 import com.visionmusic.app.data.cleanArtistLabel
@@ -123,7 +129,9 @@ import com.visionmusic.app.ui.components.MusicIcons
 import com.visionmusic.app.ui.theme.RobotoCondensed
 import com.visionmusic.app.ui.theme.VisionRadius
 import com.visionmusic.app.ui.theme.visionPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -264,13 +272,17 @@ fun NowPlayingScreen(
     val swipeThresholdPx = with(density) { 82.dp.toPx() }
     var lastSkipDir by remember { mutableIntStateOf(1) } // +1 next, -1 prev
 
-    // Live lyrics state (LRCLIB synced -> YouTube Music plain fallback)
+    // Live multi-source lyrics state (BiniLyrics / LyricsPlus / LRCLIB -> YouTube Music plain fallback)
     var lyricsForId by remember { mutableStateOf<String?>(null) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var syncedLines by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
     var plainLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var lyricsSourceLabel by remember { mutableStateOf("") }
+    var lyricsOffsetMs by remember(song.id) { mutableLongStateOf(MusicLibraryStore.getLyricsOffsetMs(song.id)) }
+    var lyricClockMs by remember(song.id) { mutableLongStateOf(host.positionMs) }
     val lyricsListState = rememberLazyListState()
+
+    val hasWordSync = remember(syncedLines) { syncedLines.any { it.words.isNotEmpty() } }
 
     LaunchedEffect(song.id) {
         if (lyricsForId != song.id) {
@@ -298,13 +310,17 @@ fun NowPlayingScreen(
         if (lrcResult != null && !lrcResult.isEmpty) {
             syncedLines = lrcResult.synced
             plainLines = lrcResult.plain
-            lyricsSourceLabel = if (lrcResult.isSynced) "Synced via LRCLIB" else "Lyrics via LRCLIB"
+            lyricsSourceLabel = when {
+                lrcResult.isWordSynced -> "Word-synced · ${lrcResult.source}"
+                lrcResult.isSynced -> "Synced · ${lrcResult.source}"
+                else -> "Lyrics · ${lrcResult.source}"
+            }
         } else if (host.fallbackYouTubeLyrics) {
             val ytLines = YouTubeMusicClient.fetchNativeYouTubeLyrics(targetId)
             if (song.id != targetId) return@LaunchedEffect
             syncedLines = emptyList()
             plainLines = ytLines
-            lyricsSourceLabel = if (ytLines.isNotEmpty()) "Lyrics via YouTube Music" else ""
+            lyricsSourceLabel = if (ytLines.isNotEmpty()) "Lyrics · YouTube Music" else ""
         } else {
             syncedLines = emptyList()
             plainLines = emptyList()
@@ -314,13 +330,32 @@ fun NowPlayingScreen(
         lyricsLoading = false
     }
 
-    val activeLyricIndex = remember(syncedLines, host.positionMs) {
+    // Smooth ~30 FPS local clock ONLY while Lyrics pane is open on a word-synced track
+    LaunchedEffect(song.id, activePane, hasWordSync, host.isPlaying, host.playbackSpeed, host.positionMs) {
+        lyricClockMs = host.positionMs
+        if (activePane != 1 || !hasWordSync || !host.isPlaying) return@LaunchedEffect
+        val anchorPos = host.positionMs
+        val anchorRealtime = SystemClock.elapsedRealtime()
+        val speed = host.playbackSpeed.coerceIn(0.5f, 2.0f)
+        while (true) {
+            delay(33L)
+            val elapsed = ((SystemClock.elapsedRealtime() - anchorRealtime) * speed).toLong()
+            lyricClockMs = (anchorPos + elapsed).coerceAtLeast(0L)
+        }
+    }
+
+    val effectiveLyricPosMs = if (hasWordSync && activePane == 1 && host.isPlaying) {
+        lyricClockMs + 180L + lyricsOffsetMs
+    } else {
+        host.positionMs + 180L + lyricsOffsetMs
+    }
+
+    val activeLyricIndex = remember(syncedLines, effectiveLyricPosMs) {
         if (syncedLines.isEmpty()) -1
         else {
-            val pos = host.positionMs + 180L
             var idx = -1
             for (i in syncedLines.indices) {
-                if (syncedLines[i].timeMs <= pos) idx = i else break
+                if (syncedLines[i].timeMs <= effectiveLyricPosMs) idx = i else break
             }
             idx
         }
@@ -418,9 +453,10 @@ fun NowPlayingScreen(
         // Full-bleed edge-to-edge top video hero banner with a silky GPU-masked backdrop feather
         // (uses the exact same pre-blurred ImageBitmap so there is ZERO hard line and ZERO live blur lag).
         val showHeroVideo = showVideoMode && activePane == 0
-        // Keep the screen awake strictly while an actual video frame is playing on screen.
-        DisposableEffect(view, showHeroVideo, videoFrameReady, host.keepScreenOnVideo) {
-            view.keepScreenOn = showHeroVideo && videoFrameReady && host.keepScreenOnVideo
+        // Keep the screen awake strictly while an actual video frame is actively playing on screen.
+        val shouldKeepScreenOn = showHeroVideo && videoFrameReady && host.isPlaying && host.keepScreenOnVideo
+        DisposableEffect(view, shouldKeepScreenOn) {
+            view.keepScreenOn = shouldKeepScreenOn
             onDispose { view.keepScreenOn = false }
         }
         AnimatedVisibility(
@@ -806,12 +842,20 @@ fun NowPlayingScreen(
                                 syncedLines = syncedLines,
                                 plainLines = plainLines,
                                 activeIndex = activeLyricIndex,
+                                effectivePosMs = effectiveLyricPosMs,
+                                offsetMs = lyricsOffsetMs,
                                 sourceLabel = lyricsSourceLabel,
                                 listState = lyricsListState,
+                                onAdjustOffset = { deltaMs ->
+                                    if (host.hapticsEnabled) runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                                    val next = if (deltaMs == 0L) 0L else (lyricsOffsetMs + deltaMs).coerceIn(-5_000L, 5_000L)
+                                    lyricsOffsetMs = next
+                                    MusicLibraryStore.setLyricsOffsetMs(song.id, next)
+                                },
                                 onSeekTo = { timeMs ->
                                     if (host.tapLyricsToSeek) {
                                         if (host.hapticsEnabled) runCatching { view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE) }
-                                        host.seekTo(timeMs)
+                                        host.seekTo((timeMs - lyricsOffsetMs).coerceAtLeast(0L))
                                     }
                                 },
                             )
@@ -1921,8 +1965,11 @@ private fun LyricsPane(
     syncedLines: List<LyricLine>,
     plainLines: List<String>,
     activeIndex: Int,
+    effectivePosMs: Long,
+    offsetMs: Long,
     sourceLabel: String,
     listState: LazyListState,
+    onAdjustOffset: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
     when {
@@ -1955,7 +2002,7 @@ private fun LyricsPane(
                         start = 26.dp,
                         end = 26.dp,
                         top = centerPad,
-                        bottom = centerPad,
+                        bottom = centerPad + 36.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     modifier = Modifier.fillMaxSize(),
@@ -1973,25 +2020,51 @@ private fun LyricsPane(
                         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
                         label = "lyric_line_scale",
                     )
-                    Text(
-                        text = line.text,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 24.sp,
-                            lineHeight = 31.sp,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                        ),
-                        color = Color.White.copy(alpha = targetAlpha),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                            }
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSeekTo(line.timeMs) }
-                            .padding(vertical = 2.dp),
+                    val lineModifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSeekTo(line.timeMs) }
+                        .padding(vertical = 2.dp)
+                    val lineStyle = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 24.sp,
+                        lineHeight = 31.sp,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                     )
+                    if (isActive && line.words.isNotEmpty()) {
+                        val annotated = buildAnnotatedString {
+                            for (word in line.words) {
+                                val wordAlpha = when {
+                                    effectivePosMs >= word.endMs -> 1f
+                                    effectivePosMs <= word.startMs -> 0.42f
+                                    word.endMs > word.startMs -> {
+                                        val p = (effectivePosMs - word.startMs).toFloat() / (word.endMs - word.startMs).toFloat()
+                                        0.62f + 0.38f * p.coerceIn(0f, 1f)
+                                    }
+                                    else -> 1f
+                                }
+                                withStyle(SpanStyle(color = Color.White.copy(alpha = wordAlpha))) {
+                                    append(word.text)
+                                }
+                            }
+                        }
+                        Text(
+                            text = annotated,
+                            style = lineStyle,
+                            modifier = lineModifier,
+                        )
+                    } else {
+                        Text(
+                            text = line.text,
+                            style = lineStyle,
+                            color = Color.White.copy(alpha = targetAlpha),
+                            modifier = lineModifier,
+                        )
+                    }
                 }
                 if (sourceLabel.isNotBlank()) {
                     item(key = "lyrics_source") {
@@ -2003,6 +2076,54 @@ private fun LyricsPane(
                         )
                     }
                 }
+                }
+
+                // Compact floating sync offset control (-5.0s .. +5.0s in 0.25s steps)
+                val offsetLabel = if (offsetMs == 0L) {
+                    "Sync"
+                } else {
+                    String.format(Locale.US, "%+.2fs", offsetMs / 1000f)
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .border(0.75.dp, Color.White.copy(alpha = if (offsetMs != 0L) 0.28f else 0.14f), CircleShape)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "−",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.80f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onAdjustOffset(-250L) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = offsetLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (offsetMs != 0L) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = Color.White.copy(alpha = if (offsetMs != 0L) 0.96f else 0.62f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = offsetMs != 0L) { onAdjustOffset(0L) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White.copy(alpha = 0.80f),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onAdjustOffset(250L) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
             }
         }

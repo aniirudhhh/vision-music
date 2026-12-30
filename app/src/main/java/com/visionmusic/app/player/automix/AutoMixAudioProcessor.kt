@@ -77,6 +77,10 @@ class AutoMixAudioProcessor : BaseAudioProcessor() {
     private var echoSend = 0f
     private val echoLpState = FloatArray(8)
 
+    // Optional live visualizer tap (zero overhead when null or inactive)
+    @Volatile
+    var visualizerTap: AudioVisualizerTap? = null
+
     /** Sets desired transition filter parameters safely from the main thread. */
     fun setFilterTargets(
         highPassHz: Float,
@@ -165,6 +169,12 @@ class AutoMixAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
+
+        // Tap live PCM for Beta MiniPlayer visualizer without disturbing buffer position/limit
+        val tap = visualizerTap
+        if (tap != null && tap.isActive) {
+            tap.ingestPcm16(inputBuffer, channelCount, sampleRateHz)
+        }
 
         // Adopt pre-allocated echo ring off-thread without ever allocating inside queueInput
         val pending = pendingEchoRing

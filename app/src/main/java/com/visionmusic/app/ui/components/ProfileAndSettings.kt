@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +67,7 @@ import com.visionmusic.app.data.DownloadStorageMode
 import com.visionmusic.app.data.LyricsClient
 import com.visionmusic.app.data.MusicDownloadManager
 import com.visionmusic.app.data.UpdateCheckResult
+import com.visionmusic.app.player.automix.MiniPlayerVisualizerStyle
 import kotlinx.coroutines.launch
 import com.visionmusic.app.player.MusicPlayerHost
 import com.visionmusic.app.player.automix.AutoMixMode
@@ -282,6 +285,7 @@ fun SettingsScreen(
     var showRegionPicker by remember { mutableStateOf(false) }
     var showSleepPicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showVisualizerStylePicker by remember { mutableStateOf(false) }
     var showVideoQualityPicker by remember { mutableStateOf(false) }
     var showStorageModePicker by remember { mutableStateOf(false) }
     var showAutoDlLimitPicker by remember { mutableStateOf(false) }
@@ -289,6 +293,7 @@ fun SettingsScreen(
     val currentStorageMode = DownloadStorageMode.fromId(host.downloadStorageMode)
     val autoDlLimits = remember { listOf(25, 50, 100, 0) }
     val currentTheme = VisionThemePreset.fromId(host.themePreset)
+    val currentVisualizerStyle = MiniPlayerVisualizerStyle.fromId(host.miniPlayerVisualizerStyle)
     val videoQualities = remember { listOf(360, 480, 720, 1080) }
 
     var streamCacheCount by remember { mutableIntStateOf(AudioStreamExtractor.cachedCount()) }
@@ -593,7 +598,7 @@ fun SettingsScreen(
                             HorizontalDivider(color = palette.borderSubtle)
                             SettingsToggleRow(
                                 title = "YouTube Music lyrics fallback",
-                                subtitle = "Show plain lyrics when LRCLIB has no match",
+                                subtitle = "Show plain lyrics when no synced source matches",
                                 checked = host.fallbackYouTubeLyrics,
                                 onCheckedChange = { host.fallbackYouTubeLyrics = it },
                             )
@@ -637,6 +642,23 @@ fun SettingsScreen(
                                 checked = host.keepScreenOnVideo,
                                 onCheckedChange = { host.keepScreenOnVideo = it },
                             )
+                            HorizontalDivider(color = palette.borderSubtle)
+                            SettingsToggleRow(
+                                title = "Miniplayer visualizer",
+                                subtitle = "Live audio-reactive bars across the miniplayer background",
+                                checked = host.showMiniPlayerVisualizer,
+                                onCheckedChange = { host.showMiniPlayerVisualizer = it },
+                                badge = "BETA",
+                            )
+                            if (host.showMiniPlayerVisualizer) {
+                                HorizontalDivider(color = palette.borderSubtle)
+                                SettingsClickRow(
+                                    title = "Visualizer style",
+                                    subtitle = currentVisualizerStyle.label,
+                                    enabled = true,
+                                    onClick = { showVisualizerStylePicker = true },
+                                )
+                            }
                         }
                         SettingsGroup("Touch") {
                             SettingsToggleRow(
@@ -806,17 +828,6 @@ fun SettingsScreen(
                                 },
                             )
                         }
-                        SettingsGroup("Credits") {
-                            SettingsInfoRow(
-                                title = "Sources",
-                                value = "JioSaavn · YouTube Music · LRCLIB",
-                            )
-                            HorizontalDivider(color = palette.borderSubtle)
-                            SettingsInfoRow(
-                                title = "Design reference",
-                                value = "BitChord",
-                            )
-                        }
                     }
                 }
 
@@ -904,6 +915,111 @@ fun SettingsScreen(
             },
             onDismiss = { showAutoDlLimitPicker = false },
         )
+    }
+
+    if (showVisualizerStylePicker) {
+        VisionGlassSheet(onDismissRequest = { showVisualizerStylePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Visualizer style",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = "BETA",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .border(0.5.dp, palette.accent.copy(alpha = 0.32f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    )
+                }
+                HorizontalDivider(color = palette.borderSubtle)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                MiniPlayerVisualizerStyle.entries.forEach { style ->
+                    val selected = style.id == currentVisualizerStyle.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                host.miniPlayerVisualizerStyle = style.id
+                                showVisualizerStylePicker = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(72.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (palette.isLight) Color(0xFFECEEF3) else Color(0xFF1A1B22),
+                                )
+                                .border(
+                                    width = if (selected) 1.dp else 0.6.dp,
+                                    color = if (selected) palette.accent.copy(alpha = 0.72f) else palette.borderDefault,
+                                    shape = RoundedCornerShape(50),
+                                ),
+                        ) {
+                            MiniPlayerVisualizerPreview(
+                                style = style,
+                                accentColor = palette.accent,
+                                isLight = palette.isLight,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = palette.textPrimary,
+                            )
+                            Text(
+                                text = style.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted,
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = MusicIcons.Check,
+                                contentDescription = "Selected",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                }
+            }
+        }
     }
 
     if (showThemePicker) {
@@ -1049,6 +1165,7 @@ private fun SettingsToggleRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    badge: String? = null,
 ) {
     val palette = MaterialTheme.visionPalette
     Row(
@@ -1060,7 +1177,28 @@ private fun SettingsToggleRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+                if (!badge.isNullOrBlank()) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .border(0.5.dp, palette.accent.copy(alpha = 0.32f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    )
+                }
+            }
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
         }
         Switch(

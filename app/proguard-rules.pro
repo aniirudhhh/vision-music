@@ -8,6 +8,7 @@
 -keep public class com.visionmusic.app.MainActivity { *; }
 -keep public class com.visionmusic.app.VisionMusicApp { *; }
 -keep public class com.visionmusic.app.player.MusicPlaybackService { *; }
+-keep public class com.visionmusic.app.widget.MusicWidgetProvider { *; }
 -keep class org.schabi.newpipe.** { *; }
 -keep class org.mozilla.** { *; }
 -keep class com.grack.nanojson.** { *; }
